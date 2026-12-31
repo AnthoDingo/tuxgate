@@ -7,6 +7,7 @@ import ipaddress
 import json
 import subprocess
 
+from . import pbr, vpn
 from .config import IFNAME
 
 ROUTE_PROTO = '99'
@@ -56,6 +57,8 @@ def wanted(udapi, cfg, warnings):
     """-> (ifmap, links) ; links = liste ordonnée de dictionnaires (VLAN avant les ponts)."""
     interfaces = udapi.get('interfaces') or []
     ifmap = IfMap(cfg.ports, interfaces)
+    for name in vpn.names(udapi):
+        ifmap.names.setdefault(name, name)
     vlans, bridges, seen = [], [], set()
     for i in interfaces:
         ident = i.get('identification') or {}
@@ -100,7 +103,7 @@ def wanted(udapi, cfg, warnings):
             bridges.append({'name': ifmap(uid), 'kind': 'bridge', 'members': members, 'addrs': v4})
         else:
             warnings.append('%s : type d\'interface « %s » non géré' % (uid, kind))
-    links = vlans + bridges
+    links = vlans + bridges + vpn.wanted(udapi, warnings)
     for link in links:
         if link['name'] in seen or link['name'] in cfg.ports.values():
             raise NetError('nom d\'interface en double : %s' % link['name'])
@@ -135,31 +138,88 @@ def _json(cmd):
 
 
 def live():
-    """{interface: {mac, kind, master, v4: [cidr], v6: [cidr]}}"""
+    """{interface: {mac, kind, master, v4, v6: [cidr] de portée globale ; all4, all6: [cidr] de toute portée
+    sauf « host » (adresses de lien comprises), pour les listes ALL_* du pare-feu}"""
     res = {}
     for i in _json(['ip', '-d', '-j', 'addr', 'show']):
         if not i.get('ifname'):
             continue
         entry = {'mac': i.get('address'), 'master': i.get('master'),
-                 'kind': (i.get('linkinfo') or {}).get('info_kind'), 'v4': [], 'v6': []}
+                 'kind': (i.get('linkinfo') or {}).get('info_kind'), 'v4': [], 'v6': [], 'all4': [], 'all6': []}
         for a in i.get('addr_info') or []:
-            if 'local' in a and a.get('scope') == 'global':
-                entry['v4' if a['family'] == 'inet' else 'v6'].append('%s/%d' % (a['local'], a['prefixlen']))
+            if 'local' in a and a.get('scope') != 'host':
+                cidr, fam = '%s/%d' % (a['local'], a['prefixlen']), 4 if a['family'] == 'inet' else 6
+                entry['all%d' % fam].append(cidr)
+                if a.get('scope') == 'global':
+                    entry['v%d' % fam].append(cidr)
         res[i['ifname']] = entry
     return res
 
 
-def reconcile(links, routes, state, log):
-    """Amène le système à l'état voulu. `state` (dict persistant) : created, original."""
+def _our_rules(check):
+    """{(priorité, marque, table): règle} des règles « ip rule » de la plage de priorités réservée à tuxgate."""
+    res = run(['ip', '-j', '-4', 'rule', 'show'], check=check)
+    try:
+        rules = json.loads(res.stdout) if res.stdout.strip() else []
+    except ValueError:
+        rules = []
+    out = {}
+    for r in rules:
+        p = r.get('priority')
+        if isinstance(p, int) and pbr.PREF_FIRST <= p <= pbr.PREF_LAST:
+            mark = int(str(r['fwmark']).split('/')[0], 16) if r.get('fwmark') else None
+            out[(p, mark, str(r.get('table')))] = r
+    return out
+
+
+def _del_rule(key):
+    pref, mark, table = key
+    run(['ip', 'rule', 'del', 'pref', str(pref)] + (['fwmark', '0x%x' % mark] if mark is not None else []) +
+        (['table', table] if table != 'None' else []), check=False)
+
+
+def _policy(policy, state):
+    """Tables de routage et règles « ip rule » du routage par politique. -> échecs non fatals."""
+    tables, failed = (policy or {}).get('tables') or {}, []
+    for t, info in sorted(tables.items()):
+        table, hole = str(t), ['blackhole', 'default', 'metric', str(pbr.BLACKHOLE_METRIC), 'table', str(t),
+                               'proto', ROUTE_PROTO]
+        if info['strict']:  # trou noir d'abord : jamais de fenêtre où le trafic sortirait en clair
+            run(['ip', 'route', 'replace'] + hole)
+        else:
+            run(['ip', 'route', 'del'] + hole, check=False)
+        res = run(['ip', 'route', 'replace', 'default', 'dev', info['dev'], 'table', table, 'proto', ROUTE_PROTO],
+                  check=False)
+        if res.returncode:
+            failed.append('table %s : %s' % (table, res.stderr.strip()))
+    wanted = pbr.ip_rules(policy)
+    have = _our_rules(check=True)
+    for pref, mark, t in wanted:  # ajouter avant de retirer : le routage n'est jamais interrompu
+        if (pref, mark, str(t)) not in have:
+            run(['ip', 'rule', 'add', 'pref', str(pref), 'fwmark', '0x%x' % mark, 'table', str(t)])
+    keep = {(p, m, str(t)) for p, m, t in wanted}
+    for key in [k for k in have if k not in keep]:
+        _del_rule(key)
+    for t in state.get('tables', []):
+        if t not in tables:
+            run(['ip', 'route', 'flush', 'table', str(t), 'proto', ROUTE_PROTO], check=False)
+    state['tables'] = sorted(tables)
+    return failed
+
+
+def reconcile(links, routes, state, log, policy=None):
+    """Amène le système à l'état voulu. `state` (dict persistant) : created, original, tables."""
     now = live()
     created = state.setdefault('created', [])
     original = state.setdefault('original', {})
     names = [x['name'] for x in links]
+    failed = []
 
     for link in links:  # refuser avant de toucher à quoi que ce soit
         if link['name'] in now and link['name'] not in created and now[link['name']]['kind'] != link['kind']:
             raise NetError('%s existe déjà et n\'est pas de type %s' % (link['name'], link['kind']))
-        needed = [link['parent']] if link['kind'] == 'vlan' else [m for m in link['members'] if m not in names]
+        needed = {'vlan': lambda: [link['parent']],
+                  'bridge': lambda: [m for m in link['members'] if m not in names]}.get(link['kind'], list)()
         for dev in needed:
             if dev not in now:
                 raise NetError('interface physique absente : %s' % dev)
@@ -176,10 +236,20 @@ def reconcile(links, routes, state, log):
             log('création de %s' % name)
             if link['kind'] == 'vlan':
                 run(['ip', 'link', 'add', 'link', link['parent'], 'name', name, 'type', 'vlan', 'id', str(link['vid'])])
+            elif link['kind'] == 'wireguard':
+                run(['ip', 'link', 'add', name, 'type', 'wireguard'])
             else:
                 run(['ip', 'link', 'add', name, 'type', 'bridge', 'stp_state', '0', 'forward_delay', '0'])
             if name not in created:
                 created.append(name)
+        if link['kind'] == 'wireguard':
+            # syncconf ne touche que ce qui change : les tunnels établis ne sont pas coupés
+            res = run(['wg', 'syncconf', name, '/dev/stdin'], check=False, stdin=link['conf'])
+            if res.returncode:
+                msg = '%s : %s' % (name, (res.stderr or res.stdout).strip())
+                if not link['client']:
+                    raise NetError(msg)
+                failed.append(msg)  # un client dont le serveur ne se résout pas ne doit pas tout bloquer
         if link['kind'] == 'bridge':
             for m in link['members']:
                 cur = live()
@@ -201,7 +271,7 @@ def reconcile(links, routes, state, log):
             run(['ip', 'addr', 'del', a, 'dev', name])
         for a in link['addrs']:
             if a not in have:
-                run(['ip', 'addr', 'add', a, 'brd', '+', 'dev', name])
+                run(['ip', 'addr', 'add', a] + ([] if link['kind'] == 'wireguard' else ['brd', '+']) + ['dev', name])
 
     keep = {(r[1] if r[0] == 'blackhole' else r[0], r[-1]) for r in routes}
     for r in _json(['ip', '-j', '-4', 'route', 'show', 'proto', ROUTE_PROTO]):
@@ -209,11 +279,11 @@ def reconcile(links, routes, state, log):
         if (dst, str(r.get('metric', 0))) not in keep:
             run((['ip', 'route', 'del'] + (['blackhole'] if r.get('type') == 'blackhole' else []) +
                  [dst, 'metric', str(r.get('metric', 0)), 'proto', ROUTE_PROTO]), check=False)
-    failed = []
     for r in routes:
         res = run(['ip', 'route', 'replace'] + r + ['proto', ROUTE_PROTO], check=False)
         if res.returncode:
             failed.append('route %s : %s' % (' '.join(r), res.stderr.strip()))
+    failed += _policy(policy, state)
     run(['sysctl', '-qw', 'net.ipv4.ip_forward=1'])
     return failed
 
@@ -221,6 +291,11 @@ def reconcile(links, routes, state, log):
 def teardown(state, log):
     """Supprime ce qui a été créé et rend leurs adresses aux interfaces d'origine."""
     run(['ip', 'route', 'flush', 'proto', ROUTE_PROTO], check=False)
+    for t in state.get('tables', []):
+        run(['ip', 'route', 'flush', 'table', str(t), 'proto', ROUTE_PROTO], check=False)
+    for key in _our_rules(check=False):
+        _del_rule(key)
+    state['tables'] = []
     now = live()
     for name in reversed(state.get('created', [])):
         if name in now:

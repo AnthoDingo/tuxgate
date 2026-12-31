@@ -12,6 +12,7 @@ from unittest import mock
 from tuxgate import engine, firewall, net
 
 FIXTURE = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-10.6.111.json')
+LIVE = net.live  # la vraie fonction : Base.setUp la remplace pendant les tests
 
 
 def config(**kw):
@@ -95,6 +96,73 @@ class Rules(Base):
         self.add(ipVersion='both', destination={'sets': ['local_network']})
         self.assertEqual(len(self.line(self.plan())), 2)
 
+    def test_live_collects_all_scopes_separately(self):
+        sample = [{'ifname': 'br0', 'address': '02:00:00:00:00:01', 'addr_info': [
+            {'family': 'inet', 'local': '192.168.50.1', 'prefixlen': 24, 'scope': 'global'},
+            {'family': 'inet6', 'local': 'fe80::1', 'prefixlen': 64, 'scope': 'link'},
+            {'family': 'inet6', 'local': '::1', 'prefixlen': 128, 'scope': 'host'}]}]
+        with mock.patch.object(net, '_json', return_value=sample):
+            got = LIVE()['br0']
+        self.assertEqual((got['v4'], got['v6']), (['192.168.50.1/24'], []))  # reconcile ne voit que le global
+        self.assertEqual((got['all4'], got['all6']), (['192.168.50.1/24'], ['fe80::1/64']))
+
+    def _all_sets_live(self):
+        live = {'wan0': {'v4': ['203.0.113.2/24'], 'v6': [], 'all4': ['203.0.113.2/24'], 'all6': []},
+                'br0': {'v4': [], 'v6': [], 'all4': [], 'all6': ['2001:db8::1/64', 'fe80::1/64']}}
+        p = mock.patch.object(net, 'live', return_value=live)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_all_sets_follow_the_interface(self):
+        self._all_sets_live()
+        self.add(ipVersion='v6only', destination={'sets': ['ALL_NETv6_br0']})
+        plan = self.plan()
+        nft, line = plan.nft, self.line(plan)[0]
+        self.assertIn('ip6 daddr @s_ALL_NETv6_br0', line)
+        self.assertIn('elements = { 2001:db8::/64, fe80::/64 }', nft)
+        self.assertEqual(tuple(plan.dynamic['s_ALL_NETv6_br0']), ('ALL_NET', 6, 'br0'))
+        script = firewall.refresh_script(plan.dynamic, {'br0': {'all6': ['2001:db8:1::5/64']}})
+        self.assertIn('add element inet tuxgate s_ALL_NETv6_br0 { 2001:db8:1::/64 }', script)
+
+    def test_negated_all_addr_in_nat(self):
+        self._all_sets_live()
+        self.u['firewall/nat'].append({'id': 77, 'chain': 'POSTROUTING', 'target': 'MASQUERADE', 'enabled': True,
+                                       'description': 'TEST', 'ipVersion': 'v4only',
+                                       'source': {'sets': ['!ALL_ADDRv4_eth1']}, 'outInterface': {'id': 'eth1'}})
+        plan = self.plan()
+        line = self.line(plan)[0]
+        self.assertIn('ip saddr != @s_ALL_ADDRv4_eth1', line)
+        self.assertIn('masquerade', line)
+        self.assertIn('elements = { 203.0.113.2 }', plan.nft)
+        self.assertFalse(any('ALL_ADDRv4' in w for w in plan.warnings))
+
+    def test_global_sets_ignore_link_addresses(self):
+        self._all_sets_live()
+        self.add(ipVersion='v6only', destination={'sets': ['NETv6_br0']})
+        self.assertNotIn('fe80', self.plan().nft)
+
+    def test_all_set_of_unknown_interface_is_refused(self):
+        self.add(ipVersion='v6only', destination={'sets': ['ALL_NETv6_inconnue']})
+        self.assertRaises(firewall.Refused, self.plan)  # un blocage ne se contente pas d'une liste vide
+
+    def test_trigger_tag_is_only_a_label(self):
+        tag = {'id': '6a06d717-f364-4a04-95b5-9d6deb20a1e4', 'type': 'PREDEF_FW_RULE'}
+        self.add(triggerTag=tag, source={'address': '192.168.20.5'})
+        line = self.line(self.plan())
+        self.assertEqual(len(line), 1)
+        self.assertIn('ip saddr 192.168.20.5', line[0])  # le critère reste appliqué
+        self.assertIn(' drop ', line[0])
+
+    def test_unknown_trigger_tag_is_refused(self):
+        good = '6a06d717-f364-4a04-95b5-9d6deb20a1e4'
+        for bad in ({'id': good, 'type': 'AUTRE'}, {'id': 'pas-un-uuid', 'type': 'PREDEF_FW_RULE'},
+                    {'id': good, 'type': 'PREDEF_FW_RULE', 'country': ['XX']}, {'id': good, 'type': ['x']},
+                    'PREDEF_FW_RULE', {'type': 'PREDEF_FW_RULE'}):
+            with self.subTest(bad):
+                self.setUp()
+                self.add(triggerTag=bad)
+                self.assertRaises(firewall.Refused, self.plan)
+
     def test_disabled_rule(self):
         self.add(enabled=False)
         self.assertEqual(self.line(self.plan()), [])
@@ -111,6 +179,266 @@ class Rules(Base):
         plan = self.plan()
         script = firewall.refresh_script(plan.dynamic, {'wan0': {'v4': ['203.0.113.77/24']}})
         self.assertIn('add element inet tuxgate s_ADDRv4_eth1 { 203.0.113.77 }', script)
+
+
+KEY = 'A' * 43 + '='
+
+
+class Vpn(Base):
+    """Structure relevée sur une vraie passerelle UniFi (UCG-Fiber), clés remplacées par des valeurs factices."""
+
+    def setUp(self):
+        super().setUp()
+        self.u['vpn/wireguard/servers'] = [{
+            'id': '1', 'enabled': True, 'name': 'WireGuard Server 1', 'port': 51820, 'privateKey': KEY,
+            'interfaceIPs': ['10.8.10.1/24'], 'tunnelMSSClamping': {'clampMSSToPMTU': True},
+            'remotePeers': [{'publicKey': 'B' * 43 + '=', 'allowedIPs': ['10.8.10.2/32'], 'name': 'Téléphone'},
+                            {'publicKey': 'C' * 43 + '=', 'allowedIPs': ['10.8.10.3/32', '172.20.0.0/24'],
+                             'name': 'Bureau'}]}]
+        self.u['vpn/wireguard/clients'] = [
+            {'id': '2', 'enabled': True, 'privateKey': KEY, 'interfaceIPs': ['10.8.2.4/32'],
+             'dnsServers': ['8.8.8.8'],
+             'remotePeers': [{'publicKey': 'D' * 43 + '=', 'preSharedKey': 'E' * 43 + '=',
+                              'allowedIPs': ['0.0.0.0/0'], 'address': 'vpn.example.net', 'port': 51820,
+                              'persistentKeepAlive': 60}]},
+            {'id': '1', 'enabled': False, 'privateKey': KEY, 'interfaceIPs': ['10.58.1.1/32'], 'remotePeers': []}]
+        self.u['vpn/teleport'] = {'enabled': False}
+        self.u['vpn/ipsec'] = {'solution': 'strongSwan'}
+
+    def links(self):
+        return {x['name']: x for x in self.plan().links}
+
+    def reconcile(self, fail=None, rules=None, state=None):
+        """Rejoue net.reconcile sur les seuls liens WireGuard, avec un système simulé.
+        `rules` : règles « ip rule » déjà présentes ; `state` : état persistant précédent."""
+        calls, now = [], {}
+
+        def fake_run(cmd, check=True, stdin=None):
+            calls.append((cmd, stdin))
+            if cmd[:3] == ['ip', 'link', 'add']:
+                now[cmd[3]] = {'mac': None, 'master': None, 'kind': 'wireguard', 'v4': []}
+            bad = cmd[:2] == ['wg', 'syncconf'] and cmd[2] == fail
+            out = json.dumps(rules or []) if cmd[:5] == ['ip', '-j', '-4', 'rule', 'show'] else ''
+            return types.SimpleNamespace(returncode=int(bad), stdout=out, stderr='Name or service not known')
+
+        state = {} if state is None else state
+        plan = self.plan()
+        links = [x for x in plan.links if x['kind'] == 'wireguard']
+        with mock.patch.object(net, 'run', fake_run), mock.patch.object(net, 'live', side_effect=lambda: dict(now)):
+            failed = net.reconcile(links, [], state, lambda m: None, plan.policy)
+        return failed, calls, state
+
+    def pbr(self, table=178, dev='wgclt2', strict=True, **rule):
+        """Routage par politique tel que le contrôleur l'envoie (structure relevée sur une vraie passerelle)."""
+        self.u['firewall/sets'] += [
+            {'identification': {'name': 'trafficroute_net4_2', 'type': 'address'}, 'entries': ['192.168.20.0/24']},
+            {'identification': {'name': 'trafficroute_ip_2', 'type': 'address'},
+             'entries': ['172.16.0.1-172.16.255.254']}]
+        self.u['routes/tables'] = [{'id': table, 'interface': dev, 'description': 'VPN'}]
+        self.u['firewall/pbr'] = {'rules': [dict({
+            'id': 10001, 'enabled': True, 'negateInInterface': False, 'ipVersion': 'v4only',
+            'routingMode': {'mode': 'table', 'pbrTable': table, 'strict': strict},
+            'source': {'sets': ['trafficroute_net4_2']}, 'destination': {'sets': ['trafficroute_ip_2']},
+            'triggerTag': {'id': '9310dfd3-0b3d-4b7e-986e-f08210dfef3a', 'type': 'TRAFFIC_ROUTE'}}, **rule)]}
+
+    def test_links(self):
+        links = self.links()
+        self.assertIn('wgsrv1', links)
+        self.assertIn('wgclt2', links)
+        self.assertNotIn('wgclt1', links)  # désactivé : rien n'est créé
+        self.assertEqual(links['wgsrv1']['addrs'], ['10.8.10.1/24'])
+        server, client = links['wgsrv1']['conf'], links['wgclt2']['conf']
+        self.assertIn('ListenPort = 51820', server)
+        self.assertEqual(server.count('[Peer]'), 2)
+        self.assertNotIn('Endpoint', server)
+        self.assertIn('Endpoint = vpn.example.net:51820', client)
+        self.assertIn('PersistentKeepalive = 60', client)
+        self.assertIn('PresharedKey = ' + 'E' * 43 + '=', client)
+        self.assertNotIn('ListenPort', client)
+
+    def test_routes(self):
+        wg = [r for r in self.plan().routes if len(r) > 2 and r[2].startswith('wg')]
+        self.assertEqual(wg, [['172.20.0.0/24', 'dev', 'wgsrv1', 'metric', '1']])  # ni le sous-réseau du VPN, ni 0.0.0.0/0
+
+    def test_unused_default_route_client_is_reported(self):
+        self.assertTrue(any('wgclt2' in w and 'routage par politique' in w for w in self.plan().warnings))
+
+    def test_pbr_marks_and_tables(self):
+        self.pbr()
+        plan = self.plan()
+        self.assertEqual(plan.policy['tables'], {178: {'dev': 'wgclt2', 'strict': True}})
+        self.assertEqual(plan.policy['rules'][0]['mark'], 0x7e0000b2)
+        self.assertIn('type filter hook prerouting priority mangle', plan.nft)
+        line = next(x for x in plan.nft.splitlines() if 'meta mark set' in x)
+        for part in ('ip saddr @s4_trafficroute_net4_2', 'ip daddr @s4_trafficroute_ip_2', 'meta mark set 0x7e0000b2'):
+            self.assertIn(part, line)
+        self.assertFalse(any('aucune règle de routage' in w or 'aucun trafic' in w for w in plan.warnings))
+        self.assertIn('table 178 -> wgclt2 (strict', plan.describe())
+        self.assertEqual(plan.routes, [r for r in plan.routes if r[0] != '0.0.0.0/0'])  # rien dans la table principale
+
+    def test_pbr_through_the_wan_is_left_to_the_system(self):
+        self.pbr(table=201, dev='eth1')  # eth1 est le WAN de cette configuration
+        plan = self.plan()
+        self.assertEqual(plan.policy['tables'], {})
+        self.assertNotIn('pbr_mark', plan.nft)
+        self.assertTrue(any('laissée au système' in w for w in plan.warnings))
+
+    def test_pbr_ipv6_is_skipped(self):
+        self.pbr(ipVersion='v6only')
+        plan = self.plan()
+        self.assertEqual(plan.policy['rules'], [])
+        self.assertTrue(any('IPv6' in w for w in plan.warnings))
+
+    def test_pbr_never_leaks_traffic_meant_for_a_tunnel(self):
+        for kw in (dict(dev='wgclt1'),  # client désactivé
+                   dict(dev='vtun0'),  # tunnel qu'on ne gère pas
+                   dict(routingMode={'mode': 'interface', 'pbrTable': 178}),
+                   dict(routingMode={'mode': 'table', 'pbrTable': 999}),  # table inconnue
+                   dict(table=253),  # table réservée
+                   dict(source={'country': ['XX']}), dict(dpi=1)):  # critère intraduisible
+            with self.subTest(kw):
+                self.setUp()
+                self.pbr(**kw)
+                self.assertRaises(firewall.Refused, self.plan)
+
+    def test_pbr_reconcile_blackhole_first_then_rule(self):
+        self.pbr()
+        failed, calls, state = self.reconcile()
+        cmds = [c[0] for c in calls]
+        hole = ['ip', 'route', 'replace', 'blackhole', 'default', 'metric', '4000', 'table', '178', 'proto', '99']
+        route = ['ip', 'route', 'replace', 'default', 'dev', 'wgclt2', 'table', '178', 'proto', '99']
+        add = ['ip', 'rule', 'add', 'pref', '11000', 'fwmark', '0x7e0000b2', 'table', '178']
+        self.assertLess(cmds.index(hole), cmds.index(route))  # jamais de fenêtre sans protection
+        self.assertLess(cmds.index(route), cmds.index(add))
+        self.assertEqual((failed, state['tables']), ([], [178]))
+        _, calls, _ = self.reconcile(rules=[{'priority': 11000, 'fwmark': '0x7e0000b2', 'table': '178'}])
+        self.assertNotIn(add, [c[0] for c in calls])  # déjà en place : rien n'est recréé
+
+    def test_pbr_not_strict_has_no_blackhole(self):
+        self.pbr(strict=False)
+        _, calls, _ = self.reconcile()
+        cmds = [c[0] for c in calls]
+        self.assertFalse(any(c[:4] == ['ip', 'route', 'replace', 'blackhole'] for c in cmds))
+        self.assertIn(['ip', 'route', 'del', 'blackhole', 'default', 'metric', '4000', 'table', '178', 'proto', '99'],
+                      cmds)
+
+    def test_pbr_reconcile_removes_only_its_own_stale_state(self):
+        self.pbr()
+        other = [{'priority': 11001, 'fwmark': '0x7e0000c8', 'table': '200'}, {'priority': 32766, 'table': 'main'}]
+        _, calls, state = self.reconcile(rules=other, state={'tables': [200, 178]})
+        cmds = [c[0] for c in calls]
+        stale = ['ip', 'rule', 'del', 'pref', '11001', 'fwmark', '0x7e0000c8', 'table', '200']
+        self.assertIn(stale, cmds)
+        self.assertLess(cmds.index(['ip', 'rule', 'add', 'pref', '11000', 'fwmark', '0x7e0000b2', 'table', '178']),
+                        cmds.index(stale))  # ajouter avant de retirer
+        self.assertFalse(any(c[:4] == ['ip', 'rule', 'del', 'pref'] and c[4] == '32766' for c in cmds))
+        self.assertIn(['ip', 'route', 'flush', 'table', '200', 'proto', '99'], cmds)
+        self.assertNotIn(['ip', 'route', 'flush', 'table', '178', 'proto', '99'], cmds)
+        self.assertEqual(state['tables'], [178])
+
+    def test_pbr_teardown(self):
+        calls = []
+
+        def fake_run(cmd, check=True, stdin=None):
+            calls.append(cmd)
+            out = json.dumps([{'priority': 11000, 'fwmark': '0x7e0000b2', 'table': '178'}]) \
+                if cmd[:5] == ['ip', '-j', '-4', 'rule', 'show'] else ''
+            return types.SimpleNamespace(returncode=0, stdout=out, stderr='')
+
+        state = {'tables': [178], 'created': [], 'original': {}}
+        with mock.patch.object(net, 'run', fake_run), mock.patch.object(net, 'live', return_value={}):
+            net.teardown(state, lambda m: None)
+        self.assertIn(['ip', 'route', 'flush', 'table', '178', 'proto', '99'], calls)
+        self.assertIn(['ip', 'rule', 'del', 'pref', '11000', 'fwmark', '0x7e0000b2', 'table', '178'], calls)
+        self.assertEqual(state['tables'], [])
+
+    def test_firewall_wildcards(self):
+        self.add(inInterface={'id': 'wgsrv+'}, outInterface={'id': '!wgclt+'})
+        line = self.line(self.plan())[0]
+        self.assertIn('iifname "wgsrv*"', line)
+        self.assertIn('oifname != "wgclt*"', line)
+
+    def test_negated_interface_flag(self):
+        self.add(inInterface={'id': 'wgsrv+'}, negateInInterface=True)
+        self.assertIn('iifname != "wgsrv*"', self.line(self.plan())[0])
+        for bad in ({'negateInInterface': True}, {'negateOutInterface': True},
+                    {'inInterface': {'id': '!wgsrv+'}, 'negateInInterface': True}):
+            with self.subTest(bad):
+                self.setUp()
+                self.add(**bad)
+                self.assertRaises(firewall.Refused, self.plan)  # ambigu : en cas de doute, fermer
+
+    def test_vpn_names_in_rules(self):
+        self.add(inInterface={'id': 'wgclt1'})  # client désactivé : le nom reste connu
+        self.assertIn('iifname "wgclt1"', self.line(self.plan())[0])
+        self.setUp()
+        self.add(inInterface={'id': 'wgclt9'})  # jamais déclaré : une règle de blocage fait refuser
+        self.assertRaises(firewall.Refused, self.plan)
+
+    def test_bad_wildcard_is_refused(self):
+        for bad in ('+', '!+', '*+', 'wg*+', 'a b+', '-wg+'):
+            with self.subTest(bad):
+                self.setUp()
+                self.add(inInterface={'id': bad})
+                self.assertRaises(firewall.Refused, self.plan)
+
+    def test_invalid_vpn_is_skipped_not_fatal(self):
+        for bad in ({'privateKey': 'x\n[Peer]'}, {'port': 70000}, {'interfaceIPs': ['pas une ip']},
+                    {'remotePeers': [{'publicKey': 'court', 'allowedIPs': []}]}):
+            with self.subTest(bad):
+                self.setUp()
+                self.u['vpn/wireguard/servers'][0].update(bad)
+                plan = self.plan()
+                self.assertNotIn('wgsrv1', [x['name'] for x in plan.links])
+                self.assertTrue(any('wgsrv1' in w and 'ignoré' in w for w in plan.warnings))
+                self.assertIn('wgclt2', [x['name'] for x in plan.links])
+
+    def test_injection(self):
+        self.u['vpn/wireguard/servers'][0]['remotePeers'][0]['allowedIPs'] = ['10.8.10.2/32\nPostUp = id']
+        self.u['vpn/wireguard/clients'][0]['remotePeers'][0]['address'] = 'vpn.example.net\nPostUp = id'
+        plan = self.plan()
+        self.assertEqual([x['name'] for x in plan.links if x['kind'] == 'wireguard'], [])
+        self.assertFalse(any('PostUp' in x.get('conf', '') for x in plan.links))
+
+    def test_secrets_are_not_printed(self):
+        plan = self.plan()
+        text = plan.describe() + '\n'.join(plan.warnings)
+        self.assertNotIn(KEY, text)
+        self.assertIn('WireGuard serveur port 51820, 2 pair(s)', text)
+        self.assertIn('WireGuard client, 1 pair(s)', text)
+
+    def test_unmanaged_vpn_is_reported(self):
+        self.assertFalse(any('Teleport' in w or 'IPsec' in w for w in self.plan().warnings))
+        self.u['vpn/ipsec/site-to-site'] = [{'enabled': True, 'type': 'tunnel'}]
+        self.u['vpn/teleport'] = {'enabled': True}
+        self.u['vpn/openvpn/peers'] = [{'enabled': True}]
+        text = ' | '.join(self.plan().warnings)
+        for what in ('IPsec', 'Teleport', 'OpenVPN'):
+            self.assertIn(what, text)
+        self.assertNotIn('section', text)
+
+    def test_wg_is_required(self):
+        with mock.patch.object(engine.shutil, 'which', return_value=None):
+            self.assertRaises(net.NetError, self.plan().validate, '/tmp')
+
+    def test_reconcile(self):
+        failed, calls, state = self.reconcile()
+        self.assertEqual(failed, [])
+        self.assertEqual(state['created'], ['wgsrv1', 'wgclt2'])
+        sync = [c for c in calls if c[0][:2] == ['wg', 'syncconf']]
+        self.assertEqual([c[0] for c in sync], [['wg', 'syncconf', 'wgsrv1', '/dev/stdin'],
+                                                ['wg', 'syncconf', 'wgclt2', '/dev/stdin']])
+        self.assertIn('PrivateKey = ' + KEY, sync[0][1])
+        self.assertFalse(any(KEY in ' '.join(c[0]) for c in calls))  # jamais en argument de commande
+        adds = [c[0] for c in calls if c[0][:3] == ['ip', 'addr', 'add']]
+        self.assertTrue(adds)
+        self.assertTrue(all('brd' not in a for a in adds))
+
+    def test_client_failure_is_not_fatal_but_server_failure_is(self):
+        failed, _, _ = self.reconcile(fail='wgclt2')
+        self.assertEqual(len(failed), 1)
+        self.assertIn('wgclt2', failed[0])
+        self.assertRaises(net.NetError, self.reconcile, fail='wgsrv1')
 
 
 class Injection(Base):

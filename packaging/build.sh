@@ -24,13 +24,13 @@ Version: $V
 Architecture: all
 Maintainer: tuxgate <root@localhost>
 Installed-Size: $(du -sk "$R/usr" | cut -f1)
-Depends: python3 (>= 3.9), python3-psutil, python3-pycryptodome, nftables, iproute2, procps, dnsmasq-base, iputils-ping, ca-certificates, systemd
+Depends: python3 (>= 3.9), python3-psutil, python3-pycryptodome, nftables, iproute2, wireguard-tools, procps, dnsmasq-base, iputils-ping, ca-certificates, systemd
 Recommends: podman, slirp4netns, uidmap
 Section: net
 Priority: optional
 Description: Linux piloté comme une passerelle UniFi
  Présente la machine à un contrôleur UniFi comme une Gateway Lite (UXG), et
- applique la configuration reçue : VLAN, routes, pare-feu et NAT (nftables),
- DHCP et DNS (dnsmasq). Projet non affilié à Ubiquiti.
+ applique la configuration reçue : VLAN, routes, VPN WireGuard, pare-feu et NAT
+ (nftables), DHCP et DNS (dnsmasq). Projet non affilié à Ubiquiti.
 C
 dpkg-deb --root-owner-group --build "$R" "dist/tuxgate_${V}_all.deb"

@@ -10,7 +10,11 @@ TABLE = 'tuxgate'
 BASE = {'INPUT': 'input', 'FORWARD': 'forward', 'OUTPUT': 'output'}
 RULE_KEYS = {'id', 'target', 'description', 'enabled', 'log', 'originId', 'ipVersion', 'protocol', 'source',
              'destination', 'inInterface', 'outInterface', 'connectionState', 'icmpType', 'icmpv6Type',
-             'chain', 'translation'}
+             'chain', 'translation', 'negateInInterface', 'negateOutInterface', 'triggerTag'}
+# Étiquette qui relie une règle à l'objet UniFi qui l'a générée : sans effet sur le filtrage, mais acceptée
+# seulement sous cette forme exacte (tous les critères restent dans les autres champs de la règle)
+TAG_TYPES = {'PREDEF_FW_RULE', 'TRAFFIC_ROUTE'}
+TAG_ID = re.compile(r'(?i)[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 END_KEYS = {'address', 'port', 'sets', 'mac'}
 PROTO = {'tcp': 6, 'udp': 17, 'icmp': 1, 'icmpv6': 58, 'ipv6-icmp': 58, 'igmp': 2, 'gre': 47, 'esp': 50,
          'ah': 51, 'ospf': 89, 'ipip': 4, 'sctp': 132, 'ipv6': 41, 'pim': 103, 'vrrp': 112, 'udplite': 136}
@@ -23,7 +27,10 @@ ICMP6 = {'destination-unreachable': 1, 'packet-too-big': 2, 'time-exceeded': 3, 
          'neighbor-solicitation': 135, 'neighbour-solicitation': 135, 'neighbor-advertisement': 136,
          'neighbour-advertisement': 136, 'redirect': 137, 'ping': 128, 'pong': 129}
 STATES = {'new', 'established', 'related', 'invalid', 'untracked'}
-LIVE_SET = re.compile(r'^(ADDR|NET)v([46])_(.+)$')
+# Listes liées aux adresses d'une interface. ALL_ : toutes les portées (adresses de lien comprises), sans
+# « ALL_ » : portée globale seulement
+LIVE_SET = re.compile(r'^((?:ALL_)?(?:ADDR|NET))v([46])_(.+)$')
+WILDCARD = re.compile(r'[A-Za-z][A-Za-z0-9_.@-]{0,13}')  # préfixe d'interface : jamais vide, jamais « * »
 
 
 class Unsupported(Exception):
@@ -72,8 +79,9 @@ def _comment(rule):
 
 
 class Firewall:
-    def __init__(self, udapi, cfg, ifmap, live, warnings):
+    def __init__(self, udapi, cfg, ifmap, live, warnings, policy=None):
         self.u, self.cfg, self.ifmap, self.live, self.warn = udapi, cfg, ifmap, live, warnings
+        self.policy = policy or {'rules': [], 'tables': {}}  # routage par politique (voir pbr.py)
         self.ids = {}      # (préfixe, nom UniFi) -> identifiant nft
         self.sets = {}     # nom UniFi -> (type, {4: [...], 6: [...]} ou liste)
         self.dynamic = {}  # identifiant nft -> (genre, famille, interface Linux)
@@ -153,14 +161,23 @@ class Firewall:
         """Contenu actuel des listes liées aux adresses d'interface."""
         out = {}
         for ident, (kind, fam, dev) in dynamic.items():
-            cidrs = [ipaddress.ip_interface(c) for c in live.get(dev, {}).get('v%d' % fam, [])]
-            vals = {str(c.ip) if kind == 'ADDR' else str(c.network) for c in cidrs}
+            key = ('all%d' if kind.startswith('ALL_') else 'v%d') % fam
+            cidrs = [ipaddress.ip_interface(c) for c in live.get(dev, {}).get(key, [])]
+            vals = {str(c.ip) if kind.endswith('ADDR') else str(c.network) for c in cidrs}
             out[ident] = sorted(vals)
         return out
 
     # --- règles ---------------------------------------------------------
-    def _iface(self, value):
+    def _iface(self, value, negate=False):
         neg, name = _neg((value or {}).get('id'))
+        if negate:  # négation par indicateur séparé (UniFi récent) ; sans interface ou doublée, elle est ambiguë
+            if neg or not value:
+                raise Unsupported('négation d\'interface ambiguë')
+            neg = '!= '
+        if name.endswith('+'):  # joker iptables (wgsrv+, vti+...) -> joker nftables ; jamais un joker seul
+            if not WILDCARD.fullmatch(name[:-1]):
+                raise Unsupported('interface « %s »' % name[:30])
+            return '%s"%s*"' % (neg, name[:-1])
         try:
             return '%s"%s"' % (neg, self.ifmap(name))
         except KeyError:
@@ -211,14 +228,18 @@ class Firewall:
         extra = set(r) - RULE_KEYS
         if extra:
             raise Unsupported('critère %s' % ', '.join(sorted(extra)))
+        tag = r.get('triggerTag')
+        if tag is not None and not (isinstance(tag, dict) and set(tag) == {'id', 'type'}
+                                    and str(tag['type']) in TAG_TYPES and TAG_ID.fullmatch(str(tag['id']))):
+            raise Unsupported('triggerTag')
         fams = {'v4only': (4,), 'v6only': (6,), 'both': (4, 6), None: (4, 6)}.get(r.get('ipVersion'))
         if fams is None:
             raise Unsupported('ipVersion %s' % r.get('ipVersion'))
         head = []
-        if r.get('inInterface'):
-            head.append('iifname ' + self._iface(r['inInterface']))
-        if r.get('outInterface'):
-            head.append('oifname ' + self._iface(r['outInterface']))
+        for key, word in (('InInterface', 'iifname'), ('OutInterface', 'oifname')):
+            value, negate = r.get(key[0].lower() + key[1:]), r.get('negate' + key)
+            if value or negate:
+                head.append('%s %s' % (word, self._iface(value, negate)))
         states = r.get('connectionState') or []
         if not set(states) <= STATES:
             raise Unsupported('état %s' % states)
@@ -347,9 +368,23 @@ class Firewall:
                 self.warn.append('NAT « %s » : %s non géré, règle omise' % (r.get('description') or r.get('id'), e))
         return pre, post
 
+    def _marks(self):
+        """Marquage des paquets du routage par politique. Une règle intraduisible fait refuser : le trafic
+        prévu pour un tunnel sortirait sinon en clair par le WAN."""
+        out = []
+        for e in self.policy['rules']:
+            try:
+                for m in self.matches(e['rule']):
+                    out.append(('%s counter meta mark set 0x%08x%s' % (m, e['mark'], _comment(e['rule']))).lstrip())
+            except Unsupported as ex:
+                raise Refused('routage par politique « %s » : %s non géré'
+                              % (str(e['rule'].get('description') or e['rule'].get('id'))[:60], ex))
+        return out
+
     def render(self):
         chains = self._filter()
         pre, post = self._nat()
+        marks = self._marks()
         out = ['# Généré par tuxgate : ne pas modifier',
                'table inet %s' % TABLE, 'delete table inet %s' % TABLE, 'table inet %s {' % TABLE]
 
@@ -383,6 +418,9 @@ class Firewall:
                                          ('nat_post', 'postrouting', 'srcnat', post)):
             out += ['  chain %s {' % ident, '    type nat hook %s priority %s; policy accept;' % (hook, prio)]
             out += ['    ' + x for x in lines] + ['  }']
+        if marks:
+            out += ['  chain pbr_mark {', '    type filter hook prerouting priority mangle; policy accept;']
+            out += ['    ' + x for x in marks] + ['  }']
         return '\n'.join(out + ['}', ''])
 
 

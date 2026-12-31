@@ -4,16 +4,19 @@ import hashlib
 import json
 import os
 import shlex
+import shutil
 import socket
 import subprocess
 import tempfile
 import time
 import urllib.parse
 
-from . import dns, firewall, net
+from . import dns, firewall, net, pbr, vpn
 
 KNOWN = {'interfaces', 'services', 'system', 'unifi', 'version', 'versionFormat', 'versionDetail', 'firewall/nat',
-         'firewall/sets', 'firewall/filter', 'firewall/settings', 'routes/static', 'services/radius-profiles'}
+         'firewall/sets', 'firewall/filter', 'firewall/settings', 'routes/static', 'services/radius-profiles',
+         'firewall/pbr', 'routes/tables'} \
+    | vpn.HANDLED
 # Services sans équivalent ici : signalés seulement s'ils sont activés dans UniFi
 UNMANAGED = {'idsIps': 'IDS/IPS', 'upnp': 'UPnP', 'igmpProxy': 'proxy IGMP', 'arpInspection': 'inspection ARP'}
 ERRORS = (net.NetError, firewall.Refused, firewall.Unsupported, KeyError, TypeError, ValueError, AttributeError,
@@ -48,11 +51,13 @@ class Plan:
         self.digest = hashlib.sha256(raw.encode()).hexdigest()
         udapi = json.loads(raw)['udapi']
         self.ifmap, self.links = net.wanted(udapi, cfg, self.warnings)
-        self.routes = net.wanted_routes(udapi, cfg, self.ifmap, self.warnings)
+        self.routes = net.wanted_routes(udapi, cfg, self.ifmap, self.warnings) + vpn.routes(self.links)
+        self.warnings += vpn.unmanaged(udapi)
         live = net.live()
         for link in self.links:  # adresses futures des réseaux locaux
-            live.setdefault(link['name'], {'v6': []})['v4'] = link['addrs']
-        fw = firewall.Firewall(udapi, cfg, self.ifmap, live, self.warnings)
+            live.setdefault(link['name'], {'v6': []}).update(v4=link['addrs'], all4=link['addrs'])
+        self.policy = pbr.wanted(udapi, cfg, self.links, self.warnings)
+        fw = firewall.Firewall(udapi, cfg, self.ifmap, live, self.warnings, self.policy)
         self.nft = fw.render()
         self.dynamic = fw.dynamic
         self.dnsmasq = dns.render(udapi, self.ifmap, cfg.path_in_state('dnsmasq.leases'), self.warnings)
@@ -74,6 +79,8 @@ class Plan:
         self.warnings = list(dict.fromkeys(self.warnings))
 
     def validate(self, state_dir):
+        if any(x['kind'] == 'wireguard' for x in self.links) and not shutil.which('wg'):
+            raise net.NetError('« wg » introuvable : installez wireguard-tools')
         net.run(['nft', '-c', '-f', '-'], stdin=self.nft)
         if self.dnsmasq:
             path = os.path.join(state_dir, 'dnsmasq.check')
@@ -84,11 +91,20 @@ class Plan:
     def describe(self):
         out = ['Interfaces :']
         for x in self.links:
-            what = 'VLAN %d sur %s' % (x['vid'], x['parent']) if x['kind'] == 'vlan' else \
-                'pont de %s' % (', '.join(x['members']) or '(aucun port)')
+            if x['kind'] == 'vlan':
+                what = 'VLAN %d sur %s' % (x['vid'], x['parent'])
+            elif x['kind'] == 'wireguard':  # jamais la clé : seulement le rôle, le port et le nombre de pairs
+                what = 'WireGuard %s, %d pair(s)' % (('client' if x['client'] else 'serveur port %d' % x['port']),
+                                                     x['peers'])
+            else:
+                what = 'pont de %s' % (', '.join(x['members']) or '(aucun port)')
             out.append('  %-12s %s %s' % (x['name'], what, ' '.join(x['addrs'])))
         out.append('Routes :')
         out += ['  ' + ' '.join(r) for r in self.routes] or ['  (aucune)']
+        if self.policy['tables']:
+            out.append('Routage par politique :')
+            out += ['  table %d -> %s%s' % (t, v['dev'], ' (strict : blocage si le VPN tombe)' if v['strict'] else '')
+                    for t, v in sorted(self.policy['tables'].items())]
         out.append('Pare-feu : %d règles nftables' % self.nft.count(' counter '))
         out.append('DHCP : %d plages, %d baux fixes' % ((self.dnsmasq or '').count('\ndhcp-range='),
                                                         (self.dnsmasq or '').count('\ndhcp-host=')))
@@ -142,7 +158,7 @@ class Engine:
         # Pare-feu d'abord : aucun nouveau réseau n'existe avant ses règles
         net.run(['nft', '-f', '-'], stdin=plan.nft)
         try:
-            failed = net.reconcile(plan.links, plan.routes, state, self.log)
+            failed = net.reconcile(plan.links, plan.routes, state, self.log, plan.policy)
         finally:
             write(self.f('state.json'), json.dumps(state))
         write(self.f('dnsmasq.conf'), plan.dnsmasq or 'port=0\n')

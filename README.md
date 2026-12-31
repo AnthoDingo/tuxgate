@@ -1,9 +1,11 @@
 # tuxgate
 
-Fait d'une machine Debian/Ubuntu une passerelle pilotée par UniFi : le contrôleur la voit comme une
-Gateway Lite (UXG), et ce que vous réglez dans UniFi est appliqué ici.
+[Français](README.fr.md)
 
-Projet non affilié à Ubiquiti. Le protocole n'est pas documenté : une mise à jour d'UniFi peut le casser.
+Turns a Debian/Ubuntu machine into a UniFi-managed gateway: the controller sees it as a Gateway Lite (UXG),
+and whatever you configure in UniFi is applied here.
+
+This project is not affiliated with Ubiquiti. The protocol is undocumented: a UniFi update can break it.
 
 ## Installation
 
@@ -11,60 +13,77 @@ Projet non affilié à Ubiquiti. Le protocole n'est pas documenté : une mise à
 sudo apt install ./tuxgate_0.1.0_all.deb
 ```
 
-Le contrôleur, s'il doit tourner sur cette machine (environ 750 Mo, téléchargés chez Ubiquiti, SHA-256 vérifié) :
+The controller, if it has to run on this machine (about 750 MB, downloaded from Ubiquiti, SHA-256 verified):
 
 ```bash
 sudo tuxgate install-server
 ```
 
-Puis :
+Then:
 
 ```bash
 sudo tuxgate setup
 ```
 
-Adoptez la « Gateway Lite » dans UniFi, contrôlez avec `sudo tuxgate plan`, puis :
+Adopt the "Gateway Lite" in UniFi, check with `sudo tuxgate plan`, then:
 
 ```bash
 sudo tuxgate enable
 ```
 
-**Rien n'est modifié sur le réseau avant `enable`.** Gardez un accès console la première fois. Si vous
-administrez la machine par le WAN, renseignez d'abord `always_allow` dans `/etc/tuxgate/gw.conf` :
-le pare-feu UniFi bloque tout ce qui arrive d'Internet.
+**Nothing changes on the network before `enable`.** Keep console access the first time. If you administer
+the machine over the WAN, fill in `always_allow` in `/etc/tuxgate/gw.conf` first: the UniFi firewall blocks
+everything coming from the Internet.
 
-| Commande | Effet |
+| Command | Effect |
 |---|---|
-| `tuxgate status` | mode, adoption, dernier résultat |
-| `tuxgate plan -v` | ce qui serait appliqué, avec les règles nftables et dnsmasq |
-| `tuxgate restore` | retire tout, rend le réseau d'origine, repasse en simulation |
+| `tuxgate status` | mode, adoption, last result |
+| `tuxgate plan -v` | what would be applied, with the nftables and dnsmasq rules |
+| `tuxgate restore` | removes everything, restores the original network, goes back to simulation |
 
-## Ce qui est appliqué
+## What is applied
 
-Réseaux et VLAN, DHCP, baux fixes, DNS local, routes statiques IPv4, pare-feu (groupes, états, ICMP, MAC,
-plages), règles de trafic par réseau, redirections de ports, NAT.
+Networks and VLANs, DHCP, fixed leases, local DNS, IPv4 static routes, firewall (groups, states, ICMP, MAC,
+ranges, interface wildcards such as `wgsrv+`), per-network traffic rules, port forwarding, NAT, WireGuard VPN
+servers and clients.
 
-## Ce qui ne l'est pas
+WireGuard VPNs become the interfaces `wgsrv<N>` (servers) and `wgclt<N>` (clients). Keys are never passed as
+command-line arguments. A VPN with invalid data is skipped and reported by `plan`, without blocking the rest.
+The `wireguard-tools` package is required.
 
-- **WAN** : l'adresse Internet (DHCP, fixe, PPPoE) reste réglée par le système. Un seul WAN.
-- **IPv6** sur les réseaux locaux, VPN, IPS, QoS, UPnP, relais mDNS, portail invité, filtrage par application,
-  domaine ou pays.
-- Les invités n'ont pas Internet tant que `[guest] authorized` vaut `none`.
-- Les mots de passe et comptes SSH envoyés par UniFi sont ignorés volontairement.
+Policy-based routing into a WireGuard client (UniFi "traffic routes") is applied: matching packets are marked
+by nftables and sent to a dedicated routing table. In strict mode a blackhole route blocks that traffic if the
+VPN goes down, instead of letting it leave unencrypted through the WAN. A rule that cannot be translated, or
+that targets a disabled or unmanaged tunnel, causes the whole configuration to be rejected for the same reason.
+Routing out of the WAN, which the system already does, is left alone. tuxgate uses the packet marks
+`0x7e000000` to `0x7e00ffff` and the `ip rule` priorities 11000 to 11999.
 
-UniFi affiche une configuration comme appliquée même si cette machine l'a refusée : `tuxgate status` fait foi.
+## What is not
 
-## Sécurités
+- **WAN**: the Internet address (DHCP, static, PPPoE) is still configured by the system. Single WAN only.
+- **VPNs** other than WireGuard servers and clients: IPsec site-to-site, OpenVPN, WireGuard site-to-site and
+  Teleport (which goes through the Ubiquiti cloud). `plan` reports them when enabled. MSS clamping is not applied.
+  Policy-based routing towards a second WAN (such as a 4G backup) and over IPv6 is not handled either.
+- **IPv6** on local networks, IPS, QoS, UPnP, mDNS relay, guest portal, filtering by application,
+  domain or country.
+- Guests have no Internet access as long as `[guest] authorized` is `none`.
+- Passwords and SSH accounts sent by UniFi are deliberately ignored.
 
-- Une règle de **blocage** intraduisible fait refuser toute la configuration ; l'ancienne reste en place.
-- Si le contrôleur devient injoignable juste après une application, retour automatique à la précédente.
-- Le dernier pare-feu valide est chargé au démarrage avant le réseau.
-- Désinstaller le paquet rend au réseau son état d'origine.
+UniFi shows a configuration as applied even if this machine rejected it: `tuxgate status` is authoritative.
 
-Un autre pare-feu (ufw, Docker) s'ajoute à celui-ci et peut couper le routage ; `plan` le signale.
-Le LAN ne doit pas être aussi configuré par NetworkManager.
+## Safeguards
 
-## Développement
+- A **block** rule that cannot be translated causes the whole configuration to be rejected; the previous one
+  stays in place.
+- If the controller becomes unreachable right after a configuration is applied, the previous one is restored
+  automatically.
+- The last valid firewall is loaded at boot, before the network comes up.
+- Uninstalling the package restores the network to its original state.
+
+Another firewall (ufw, Docker) stacks on top of this one and can break routing; `plan` reports it.
+The LAN must not also be configured by NetworkManager.
+
+## Development
 
 ```bash
 packaging/build.sh
@@ -74,4 +93,4 @@ packaging/build.sh
 python3 -m unittest tests.test_translate
 ```
 
-`vendor/emulator` est une copie non modifiée de [amd989/unifi-gateway](https://github.com/amd989/unifi-gateway) (MIT).
+`vendor/emulator` is an unmodified copy of [amd989/unifi-gateway](https://github.com/amd989/unifi-gateway) (MIT).

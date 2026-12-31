@@ -64,22 +64,30 @@ def wanted(udapi, cfg, warnings):
         ident = i.get('identification') or {}
         uid, kind = str(ident.get('id')), ident.get('type')
         enabled = (i.get('status') or {}).get('enabled', True)
-        v4 = []
+        v4, v6 = [], []
+        is_wan = uid == cfg.wan or uid.startswith(cfg.wan + '.')
         for a in i.get('addresses') or []:
             if uid == 'lo':
                 continue
             if a.get('version') != 'v4':
-                warnings.append('%s : adresse IPv6 non gérée' % uid)
+                ip6 = ipaddress.ip_interface(a['cidr']) if a.get('type') == 'static' and a.get('cidr') else None
+                if ip6 is not None and not is_wan and ip6.version == 6 and not ip6.ip.is_link_local:
+                    v6.append(str(ip6))  # le préfixe est annoncé, les adresses des autres ne sont jamais retirées
+                else:
+                    warnings.append('%s : adresse IPv6 non gérée' % uid)
             elif a.get('type') == 'static':
                 v4.append(str(ipaddress.ip_interface(a['cidr'])))
             elif uid != cfg.wan:
                 warnings.append('%s : adressage « %s » non géré' % (uid, a.get('type')))
-        if uid == cfg.wan or uid.startswith(cfg.wan + '.'):
+        if is_wan:
             if v4 or kind != 'ethernet':
                 warnings.append('%s : réglages WAN non appliqués, le WAN reste géré par le système' % uid)
             continue
         if kind == 'loopback' or not enabled:
             continue
+        if (i.get('ipv6') or {}).get('dhcp6PDUseFromInterface'):
+            warnings.append('%s : délégation de préfixe IPv6 : le système doit fournir le préfixe (client '
+                            'DHCPv6-PD sur le WAN), tuxgate annonce le /64 présent sur l\'interface' % uid)
         if kind == 'ethernet':
             if uid not in cfg.ports:
                 warnings.append('%s : port sans interface dans [ports], ignoré' % uid)
@@ -92,7 +100,8 @@ def wanted(udapi, cfg, warnings):
             if parent not in cfg.ports:
                 warnings.append('%s : port parent %s absent, ignoré' % (uid, parent))
                 continue
-            vlans.append({'name': ifmap(uid), 'kind': 'vlan', 'parent': ifmap(parent), 'vid': vid, 'addrs': v4})
+            vlans.append({'name': ifmap(uid), 'kind': 'vlan', 'parent': ifmap(parent), 'vid': vid, 'addrs': v4,
+                          'addrs6': v6})
         elif kind == 'bridge':
             members = []
             for m in (i.get('bridge') or {}).get('interfaces') or []:
@@ -100,7 +109,7 @@ def wanted(udapi, cfg, warnings):
                     members.append(ifmap(str(m['id'])))
                 except KeyError:
                     warnings.append('%s : membre %s inconnu, ignoré' % (uid, m.get('id')))
-            bridges.append({'name': ifmap(uid), 'kind': 'bridge', 'members': members, 'addrs': v4})
+            bridges.append({'name': ifmap(uid), 'kind': 'bridge', 'members': members, 'addrs': v4, 'addrs6': v6})
         else:
             warnings.append('%s : type d\'interface « %s » non géré' % (uid, kind))
     links = vlans + bridges + vpn.wanted(udapi, warnings)
@@ -207,8 +216,25 @@ def _policy(policy, state):
     return failed
 
 
-def reconcile(links, routes, state, log, policy=None):
-    """Amène le système à l'état voulu. `state` (dict persistant) : created, original, tables."""
+def _sysctl(wanted, state):
+    """Réglages du noyau (IPv6) ; les valeurs d'origine sont mémorisées pour `restore`. -> échecs non fatals."""
+    saved, failed = state.setdefault('sysctl', {}), []
+    for key in [k for k in saved if k not in wanted]:  # plus voulu : on rend la valeur d'origine
+        run(['sysctl', '-qw', '%s=%s' % (key, saved.pop(key))], check=False)
+    # accept_ra du WAN avant le routage : sinon l'activation du routage coupe les annonces reçues par le WAN
+    for key, value in sorted(wanted.items(), key=lambda kv: ('accept_ra' not in kv[0], kv[0])):
+        if key not in saved:
+            cur = run(['sysctl', '-n', key], check=False)
+            if cur.returncode == 0 and cur.stdout.strip():
+                saved[key] = cur.stdout.strip()
+        res = run(['sysctl', '-qw', '%s=%s' % (key, value)], check=False)
+        if res.returncode:
+            failed.append('%s : %s' % (key, res.stderr.strip()))
+    return failed
+
+
+def reconcile(links, routes, state, log, policy=None, sysctl=None):
+    """Amène le système à l'état voulu. `state` (dict persistant) : created, original, tables, addrs6, sysctl."""
     now = live()
     created = state.setdefault('created', [])
     original = state.setdefault('original', {})
@@ -229,6 +255,7 @@ def reconcile(links, routes, state, log, policy=None):
             log('suppression de %s' % name)
             run(['ip', 'link', 'del', name])
         created.remove(name)
+        state.get('addrs6', {}).pop(name, None)
 
     for link in links:
         name = link['name']
@@ -272,6 +299,18 @@ def reconcile(links, routes, state, log, policy=None):
         for a in link['addrs']:
             if a not in have:
                 run(['ip', 'addr', 'add', a] + ([] if link['kind'] == 'wireguard' else ['brd', '+']) + ['dev', name])
+        # IPv6 : jamais d'adresse retirée qui ne vienne pas de nous (un client de délégation de préfixe
+        # du système peut avoir mis la sienne sur l'interface)
+        mine, want6, have6 = state.setdefault('addrs6', {}), link.get('addrs6', []), live()[name].get('v6', [])
+        for a in want6:
+            if a not in have6:
+                run(['ip', '-6', 'addr', 'add', a, 'dev', name])
+        for a in [a for a in mine.get(name, []) if a not in want6]:
+            run(['ip', '-6', 'addr', 'del', a, 'dev', name], check=False)
+        if want6:
+            mine[name] = list(want6)
+        else:
+            mine.pop(name, None)
 
     keep = {(r[1] if r[0] == 'blackhole' else r[0], r[-1]) for r in routes}
     for r in _json(['ip', '-j', '-4', 'route', 'show', 'proto', ROUTE_PROTO]):
@@ -284,6 +323,7 @@ def reconcile(links, routes, state, log, policy=None):
         if res.returncode:
             failed.append('route %s : %s' % (' '.join(r), res.stderr.strip()))
     failed += _policy(policy, state)
+    failed += _sysctl(sysctl or {}, state)
     run(['sysctl', '-qw', 'net.ipv4.ip_forward=1'])
     return failed
 
@@ -296,6 +336,9 @@ def teardown(state, log):
     for key in _our_rules(check=False):
         _del_rule(key)
     state['tables'] = []
+    for key, value in state.get('sysctl', {}).items():
+        run(['sysctl', '-qw', '%s=%s' % (key, value)], check=False)
+    state['sysctl'], state['addrs6'] = {}, {}
     now = live()
     for name in reversed(state.get('created', [])):
         if name in now:

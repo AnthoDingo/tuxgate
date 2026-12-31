@@ -6,6 +6,10 @@ HOST = re.compile(r'^(?=.{1,253}$)[A-Za-z0-9_]([A-Za-z0-9_-]{0,62})(\.[A-Za-z0-9
 MAC = re.compile(r'(?i)^[0-9a-f]{2}(:[0-9a-f]{2}){5}')
 DHCP_KEYS = {'enabled', 'interfaces', 'name', 'leaseTime', 'ipVersion', 'rangeStart', 'rangeStop', 'staticLeases',
              'dnsServers', 'gatewayAddress', 'domain', 'ipv4Netmask'}
+# Serveur IPv6 : seules les annonces de routeur seules (« ra-only ») sont traduites, avec le préfixe de 64 bits
+# présent sur l'interface (« constructor ») : il peut venir d'une délégation de préfixe gérée par le système
+V6_KEYS = {'enabled', 'interfaces', 'name', 'leaseTime', 'ipVersion', 'rangeStart', 'dnsServers',
+           'routerAdvertisement', 'rangeConstructor', 'ipv6Modes', 'ipv6PrefixLength', 'ipExclusion'}
 
 
 def ip4(v):
@@ -19,7 +23,29 @@ def host(v):
     return v
 
 
-def render(udapi, ifmap, lease_file, warnings):
+def _router_advertisement(s, label, ifmap, listen, body, warnings):
+    """Annonces de routeur IPv6 d'un serveur DHCP v6. Tout ce qui n'est pas vérifié reste désactivé."""
+    extra = set(s) - V6_KEYS
+    if extra:
+        warnings.append('DHCP %s : options ignorées : %s' % (label, ', '.join(sorted(extra))))
+    modes, plen = s.get('ipv6Modes') or [], int(s.get('ipv6PrefixLength', 64))
+    if modes != ['ra-only'] or plen != 64:
+        warnings.append('DHCP %s : IPv6 non géré (modes %s, préfixe /%d), aucune annonce de routeur'
+                        % (label, ','.join(map(str, modes))[:40] or 'aucun', plen))
+        return
+    if 'enable-ra' not in body:
+        body.append('enable-ra')
+    for i in s.get('interfaces') or []:
+        dev = ifmap(str(i['id']))
+        listen.append(dev)
+        body.append('dhcp-range=::,constructor:%s,ra-only,64,%d' % (dev, max(120, int(s.get('leaseTime', 86400)))))
+    if s.get('dnsServers'):  # dnsmasq annonce son propre serveur DNS, sauf configuration contraire
+        warnings.append('DHCP %s : serveurs DNS IPv6 non annoncés, le routeur lui-même est annoncé' % label)
+    if (s.get('routerAdvertisement') or {}).get('priority') not in (None, 'medium'):
+        warnings.append('DHCP %s : priorité des annonces de routeur non appliquée' % label)
+
+
+def render(udapi, ifmap, lease_file, warnings, ipv6=True):
     svc = udapi.get('services') or {}
     fwd = svc.get('dnsForwarder') or {}
     out = ['# Généré par tuxgate : ne pas modifier', 'bind-dynamic', 'except-interface=lo',
@@ -55,7 +81,10 @@ def render(udapi, ifmap, lease_file, warnings):
             continue
         label = str(s.get('name'))[:60]
         if s.get('ipVersion', 'v4') != 'v4':
-            warnings.append('DHCP %s : IPv6 non géré' % label)
+            if ipv6:
+                _router_advertisement(s, label, ifmap, listen, body, warnings)
+            else:
+                warnings.append('DHCP %s : IPv6 non géré' % label)
             continue
         extra = set(s) - DHCP_KEYS
         if extra:

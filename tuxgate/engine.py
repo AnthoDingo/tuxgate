@@ -55,12 +55,22 @@ class Plan:
         self.warnings += vpn.unmanaged(udapi)
         live = net.live()
         for link in self.links:  # adresses futures des réseaux locaux
-            live.setdefault(link['name'], {'v6': []}).update(v4=link['addrs'], all4=link['addrs'])
+            entry = live.setdefault(link['name'], {'v6': []})
+            entry.update(v4=link['addrs'], all4=link['addrs'])
+            for key in ('v6', 'all6') if link.get('addrs6') else ():  # s'ajoutent à celles déjà présentes
+                entry[key] = sorted(set(entry.get(key, [])) | set(link['addrs6']))
         self.policy = pbr.wanted(udapi, cfg, self.links, self.warnings)
         fw = firewall.Firewall(udapi, cfg, self.ifmap, live, self.warnings, self.policy)
         self.nft = fw.render()
         self.dynamic = fw.dynamic
-        self.dnsmasq = dns.render(udapi, self.ifmap, cfg.path_in_state('dnsmasq.leases'), self.warnings)
+        leases = cfg.path_in_state('dnsmasq.leases')
+        self.dnsmasq = dns.render(udapi, self.ifmap, leases, self.warnings)
+        # repli : si dnsmasq refuse les annonces IPv6 (syntaxe non vérifiée partout), le reste reste appliqué
+        self.dnsmasq_no_ra = dns.render(udapi, self.ifmap, leases, [], ipv6=False)
+        try:
+            self.wan_dev = self.ifmap(cfg.wan)
+        except KeyError:
+            self.wan_dev = None
         for k in sorted(set(udapi) - KNOWN):
             if udapi[k]:
                 self.warnings.append('section « %s » non gérée' % k)
@@ -82,11 +92,36 @@ class Plan:
         if any(x['kind'] == 'wireguard' for x in self.links) and not shutil.which('wg'):
             raise net.NetError('« wg » introuvable : installez wireguard-tools')
         net.run(['nft', '-c', '-f', '-'], stdin=self.nft)
-        if self.dnsmasq:
+        try:
+            self._test_dnsmasq(state_dir, self.dnsmasq)
+        except net.NetError as e:
+            if 'enable-ra' not in (self.dnsmasq or ''):
+                raise
+            self._test_dnsmasq(state_dir, self.dnsmasq_no_ra)  # refusé aussi : l'erreur ne vient pas de l'IPv6
+            self.warnings.append('IPv6 : dnsmasq refuse les annonces de routeur, elles sont désactivées (%s)'
+                                 % ' '.join(str(e).split())[-120:])
+            self.dnsmasq = self.dnsmasq_no_ra
+
+    @staticmethod
+    def _test_dnsmasq(state_dir, conf):
+        if conf:
             path = os.path.join(state_dir, 'dnsmasq.check')
-            write(path, self.dnsmasq)
-            net.run(['dnsmasq', '--test', '--conf-file=' + path])
-            os.unlink(path)
+            write(path, conf)
+            try:
+                net.run(['dnsmasq', '--test', '--conf-file=' + path])
+            finally:
+                os.unlink(path)
+
+    @property
+    def sysctl(self):
+        """Réglages du noyau : routage IPv6 dès qu'un réseau local en a besoin (adresse ou annonces).
+        accept_ra=2 sur le WAN : sans lui, le routage ferait ignorer les annonces que le WAN reçoit."""
+        if not (any(x.get('addrs6') for x in self.links) or 'enable-ra' in (self.dnsmasq or '')):
+            return {}
+        out = {'net/ipv6/conf/all/forwarding': '1'}
+        if self.wan_dev:
+            out['net/ipv6/conf/%s/accept_ra' % self.wan_dev] = '2'
+        return out
 
     def describe(self):
         out = ['Interfaces :']
@@ -98,7 +133,7 @@ class Plan:
                                                      x['peers'])
             else:
                 what = 'pont de %s' % (', '.join(x['members']) or '(aucun port)')
-            out.append('  %-12s %s %s' % (x['name'], what, ' '.join(x['addrs'])))
+            out.append('  %-12s %s %s' % (x['name'], what, ' '.join(x['addrs'] + x.get('addrs6', []))))
         out.append('Routes :')
         out += ['  ' + ' '.join(r) for r in self.routes] or ['  (aucune)']
         if self.policy['tables']:
@@ -158,7 +193,7 @@ class Engine:
         # Pare-feu d'abord : aucun nouveau réseau n'existe avant ses règles
         net.run(['nft', '-f', '-'], stdin=plan.nft)
         try:
-            failed = net.reconcile(plan.links, plan.routes, state, self.log, plan.policy)
+            failed = net.reconcile(plan.links, plan.routes, state, self.log, plan.policy, plan.sysctl)
         finally:
             write(self.f('state.json'), json.dumps(state))
         write(self.f('dnsmasq.conf'), plan.dnsmasq or 'port=0\n')

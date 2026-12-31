@@ -58,13 +58,22 @@ that targets a disabled or unmanaged tunnel, causes the whole configuration to b
 Routing out of the WAN, which the system already does, is left alone. tuxgate uses the packet marks
 `0x7e000000` to `0x7e00ffff` and the `ip rule` priorities 11000 to 11999.
 
+IPv6 on local networks: static addresses, and router advertisements (`ra-only` mode) sent by dnsmasq for the /64
+present on the interface. That prefix may come from a prefix delegation obtained by the system on the WAN:
+tuxgate advertises it but does not request it, and never removes an address it did not add itself. Turning IPv6
+on enables IPv6 forwarding and sets `accept_ra=2` on the WAN, so that it keeps learning its own route;
+`tuxgate restore` puts the previous values back. If dnsmasq rejects the advertisements they are disabled with a
+warning, and the rest of the configuration is applied.
+
 ## What is not
 
 - **WAN**: the Internet address (DHCP, static, PPPoE) is still configured by the system. Single WAN only.
 - **VPNs** other than WireGuard servers and clients: IPsec site-to-site, OpenVPN, WireGuard site-to-site and
   Teleport (which goes through the Ubiquiti cloud). `plan` reports them when enabled. MSS clamping is not applied.
   Policy-based routing towards a second WAN (such as a 4G backup) and over IPv6 is not handled either.
-- **IPv6** on local networks, IPS, QoS, UPnP, mDNS relay, guest portal, filtering by application,
+- **IPv6** beyond the above: DHCPv6, the router-advertisement modes other than `ra-only`, the prefix delegation
+  client itself (the system must obtain the prefix) and IPv6 NAT.
+- IPS, QoS, UPnP, mDNS relay, guest portal, filtering by application,
   domain or country.
 - Guests have no Internet access as long as `[guest] authorized` is `none`.
 - Passwords and SSH accounts sent by UniFi are deliberately ignored.

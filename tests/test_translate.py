@@ -441,6 +441,158 @@ class Vpn(Base):
         self.assertRaises(net.NetError, self.reconcile, fail='wgsrv1')
 
 
+class Ipv6(Base):
+    """IPv6 des réseaux locaux. Structure du serveur v6 relevée sur une vraie passerelle (mode ra-only)."""
+
+    def setUp(self):
+        super().setUp()
+        br20 = next(i for i in self.u['interfaces'] if i['identification']['id'] == 'br20')
+        br20['addresses'].append({'type': 'static', 'version': 'v6', 'cidr': 'fd00:20::1/64'})
+        self.u['services']['dhcpServers'].append({
+            'enabled': True, 'interfaces': [{'id': 'br20'}], 'name': 'net_x_IPV6', 'leaseTime': 86400,
+            'ipVersion': 'v6', 'rangeStart': '::', 'dnsServers': ['2001:4860:4860::8888'],
+            'routerAdvertisement': {'enable': True, 'priority': 'high'}, 'rangeConstructor': 'br20',
+            'ipv6Modes': ['ra-only'], 'ipv6PrefixLength': 64, 'ipExclusion': False})
+
+    def ra_server(self):
+        return self.u['services']['dhcpServers'][-1]
+
+    def reconcile(self, v6_present=(), state=None, sysctl=None):
+        """net.reconcile sur un pont de test, avec un système simulé ; `v6_present` : adresses déjà sur le pont."""
+        calls, now = [], {}
+
+        def fake_run(cmd, check=True, stdin=None):
+            calls.append(cmd)
+            if cmd[:3] == ['ip', 'link', 'add']:
+                now[cmd[3]] = {'mac': None, 'master': None, 'kind': 'bridge', 'v4': [], 'v6': list(v6_present)}
+            out = '0\n' if cmd[:2] == ['sysctl', '-n'] else '[]' if cmd[:5] == ['ip', '-j', '-4', 'rule', 'show'] else ''
+            return types.SimpleNamespace(returncode=0, stdout=out, stderr='')
+
+        state = {} if state is None else state
+        link = {'name': 'br9', 'kind': 'bridge', 'members': [], 'addrs': ['192.168.9.1/24'],
+                'addrs6': ['fd00:9::1/64']}
+        with mock.patch.object(net, 'run', fake_run), mock.patch.object(net, 'live', side_effect=lambda: dict(now)):
+            failed = net.reconcile([link], [], state, lambda m: None, None, sysctl)
+        return failed, calls, state
+
+    def test_static_address(self):
+        plan = self.plan()
+        self.assertEqual({x['name']: x['addrs6'] for x in plan.links}['br20'], ['fd00:20::1/64'])
+        self.assertIn('fd00:20::1/64', plan.describe())
+
+    def test_link_local_and_loopback_are_not_configured(self):
+        br20 = next(i for i in self.u['interfaces'] if i['identification']['id'] == 'br20')
+        br20['addresses'].append({'type': 'static', 'version': 'v6', 'cidr': 'fe80::1/64'})
+        plan = self.plan()
+        self.assertEqual({x['name']: x['addrs6'] for x in plan.links}['br20'], ['fd00:20::1/64'])
+        self.assertTrue(any('br20 : adresse IPv6 non gérée' in w for w in plan.warnings))
+
+    def test_prefix_delegation_is_left_to_the_system(self):
+        br20 = next(i for i in self.u['interfaces'] if i['identification']['id'] == 'br20')
+        br20['ipv6'] = {'dhcp6PDUseSize': 64, 'dhcp6PDUseFromInterface': 'eth1'}
+        self.assertTrue(any('délégation de préfixe' in w and 'br20' in w for w in self.plan().warnings))
+
+    def test_router_advertisement(self):
+        plan = self.plan()
+        conf = plan.dnsmasq
+        self.assertIn('\nenable-ra\n', conf)
+        self.assertIn('\ndhcp-range=::,constructor:br20,ra-only,64,86400\n', conf)  # le /64 présent sur le pont
+        self.assertIn('\ninterface=br20\n', conf)
+        self.assertTrue(any('serveurs DNS IPv6 non annoncés' in w for w in plan.warnings))
+        self.assertTrue(any('priorité des annonces' in w for w in plan.warnings))
+
+    def test_unverified_modes_advertise_nothing(self):
+        for bad in ({'ipv6Modes': ['slaac']}, {'ipv6Modes': ['ra-only', 'dhcpv6']}, {'ipv6Modes': []},
+                    {'ipv6PrefixLength': 56}):
+            with self.subTest(bad):
+                self.setUp()
+                self.ra_server().update(bad)
+                plan = self.plan()
+                self.assertNotIn('enable-ra', plan.dnsmasq)
+                self.assertNotIn('constructor', plan.dnsmasq)
+                self.assertTrue(any('aucune annonce de routeur' in w for w in plan.warnings))
+
+    def test_sysctl_only_when_needed(self):
+        self.assertEqual(self.plan().sysctl, {'net/ipv6/conf/all/forwarding': '1', 'net/ipv6/conf/wan0/accept_ra': '2'})
+        self.setUp()  # annonces seules, sans adresse : le routage est quand même nécessaire
+        next(i for i in self.u['interfaces'] if i['identification']['id'] == 'br20')['addresses'].pop()
+        self.assertEqual(len(self.plan().sysctl), 2)
+        self.u['services']['dhcpServers'].pop()  # plus aucun IPv6
+        self.assertEqual(self.plan().sysctl, {})
+
+    def test_existing_prefix_is_kept_next_to_the_static_one(self):
+        live = {'wan0': {'v4': [], 'v6': [], 'all4': [], 'all6': []},
+                'br20': {'v4': [], 'v6': ['2001:db8:5::1/64'], 'all4': [], 'all6': ['2001:db8:5::1/64']}}
+        with mock.patch.object(net, 'live', return_value=live):
+            self.add(ipVersion='v6only', destination={'sets': ['NETv6_br20']})
+            nft = self.plan().nft
+        self.assertIn('elements = { 2001:db8:5::/64, fd00:20::/64 }', nft)
+
+    def test_dnsmasq_refusing_ra_degrades_instead_of_rejecting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def fake_run(cmd, check=True, stdin=None):
+                if cmd[0] == 'dnsmasq':
+                    with open(cmd[2].split('=', 1)[1]) as f:
+                        if 'enable-ra' in f.read():
+                            raise net.NetError('dnsmasq : option inconnue')
+                return types.SimpleNamespace(returncode=0, stdout='', stderr='')
+
+            plan = self.plan()
+            with mock.patch.object(net, 'run', fake_run):
+                plan.validate(tmp)
+            self.assertNotIn('enable-ra', plan.dnsmasq)
+            self.assertIn('dhcp-range=', plan.dnsmasq)  # le DHCP IPv4 reste appliqué
+            self.assertTrue(any('refuse les annonces' in w for w in plan.warnings))
+            self.assertEqual(os.listdir(tmp), [])
+
+            def always_fails(cmd, check=True, stdin=None):
+                if cmd[0] == 'dnsmasq':
+                    raise net.NetError('dnsmasq : erreur')
+                return types.SimpleNamespace(returncode=0, stdout='', stderr='')
+
+            with mock.patch.object(net, 'run', always_fails):
+                self.assertRaises(net.NetError, self.plan().validate, tmp)  # une vraie erreur reste refusée
+
+    def test_reconcile_adds_the_address_once(self):
+        _, calls, state = self.reconcile()
+        self.assertIn(['ip', '-6', 'addr', 'add', 'fd00:9::1/64', 'dev', 'br9'], calls)
+        self.assertEqual(state['addrs6'], {'br9': ['fd00:9::1/64']})
+        _, calls, _ = self.reconcile(v6_present=['fd00:9::1/64'])
+        self.assertFalse(any(c[:4] == ['ip', '-6', 'addr', 'add'] for c in calls))
+
+    def test_reconcile_never_removes_a_foreign_address(self):
+        _, calls, _ = self.reconcile(v6_present=['2001:db8:1::1/64'])  # par exemple un préfixe délégué
+        self.assertFalse(any(c[:4] == ['ip', '-6', 'addr', 'del'] for c in calls))
+        _, calls, state = self.reconcile(state={'addrs6': {'br9': ['fd00:9::1/64', 'fd00:99::1/64']}})
+        self.assertIn(['ip', '-6', 'addr', 'del', 'fd00:99::1/64', 'dev', 'br9'], calls)  # seulement la nôtre
+        self.assertEqual(state['addrs6'], {'br9': ['fd00:9::1/64']})
+
+    def test_sysctl_is_saved_ordered_and_restored(self):
+        wanted = {'net/ipv6/conf/all/forwarding': '1', 'net/ipv6/conf/wan0/accept_ra': '2'}
+        failed, calls, state = self.reconcile(sysctl=wanted)
+        self.assertEqual(failed, [])
+        sets = [c for c in calls if c[:2] == ['sysctl', '-qw'] and 'ipv6' in c[2]]
+        self.assertEqual([c[2] for c in sets], ['net/ipv6/conf/wan0/accept_ra=2', 'net/ipv6/conf/all/forwarding=1'])
+        self.assertEqual(state['sysctl'], {'net/ipv6/conf/all/forwarding': '0', 'net/ipv6/conf/wan0/accept_ra': '0'})
+        _, calls, state = self.reconcile(state=state, sysctl={})  # plus d'IPv6 : valeurs d'origine rendues
+        self.assertIn(['sysctl', '-qw', 'net/ipv6/conf/all/forwarding=0'], calls)
+        self.assertEqual(state['sysctl'], {})
+
+    def test_teardown_gives_back_the_kernel_settings(self):
+        calls = []
+
+        def fake_run(cmd, check=True, stdin=None):
+            calls.append(cmd)
+            return types.SimpleNamespace(returncode=0, stdout='[]' if cmd[:2] == ['ip', '-j'] else '', stderr='')
+
+        state = {'sysctl': {'net/ipv6/conf/all/forwarding': '0'}, 'addrs6': {'br9': ['fd00:9::1/64']},
+                 'created': [], 'original': {}, 'tables': []}
+        with mock.patch.object(net, 'run', fake_run), mock.patch.object(net, 'live', return_value={}):
+            net.teardown(state, lambda m: None)
+        self.assertIn(['sysctl', '-qw', 'net/ipv6/conf/all/forwarding=0'], calls)
+        self.assertEqual((state['sysctl'], state['addrs6']), ({}, {}))
+
+
 class Injection(Base):
     """Les textes viennent du réseau et finissent dans des fichiers lus par root."""
 

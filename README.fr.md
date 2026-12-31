@@ -58,13 +58,22 @@ intraduisible, ou qui vise un tunnel désactivé ou non géré, fait refuser tou
 raison. Une sortie par le WAN, que le système assure déjà, est laissée telle quelle. tuxgate utilise les marques
 de paquet `0x7e000000` à `0x7e00ffff` et les priorités `ip rule` 11000 à 11999.
 
+IPv6 sur les réseaux locaux : adresses statiques, et annonces de routeur (mode `ra-only`) émises par dnsmasq pour
+le /64 présent sur l'interface. Ce préfixe peut venir d'une délégation de préfixe obtenue par le système sur le
+WAN : tuxgate l'annonce mais ne le demande pas, et ne retire jamais une adresse qu'il n'a pas ajoutée lui-même.
+Activer l'IPv6 active le routage IPv6 et met `accept_ra=2` sur le WAN, pour qu'il continue d'apprendre sa propre
+route ; `tuxgate restore` remet les valeurs précédentes. Si dnsmasq refuse les annonces, elles sont désactivées
+avec un avertissement et le reste de la configuration est appliqué.
+
 ## Ce qui ne l'est pas
 
 - **WAN** : l'adresse Internet (DHCP, fixe, PPPoE) reste réglée par le système. Un seul WAN.
 - **VPN** autres que les serveurs et clients WireGuard : IPsec site à site, OpenVPN, WireGuard site à site et
   Teleport (qui passe par le cloud Ubiquiti). `plan` les signale s'ils sont activés. Le clamp MSS n'est pas appliqué.
   Le routage par politique vers un second WAN (une 4G de secours, par exemple) et en IPv6 n'est pas géré non plus.
-- **IPv6** sur les réseaux locaux, IPS, QoS, UPnP, relais mDNS, portail invité, filtrage par application,
+- **IPv6** au-delà de ce qui précède : DHCPv6, les modes d'annonce de routeur autres que `ra-only`, le client de
+  délégation de préfixe lui-même (le système doit obtenir le préfixe) et le NAT IPv6.
+- IPS, QoS, UPnP, relais mDNS, portail invité, filtrage par application,
   domaine ou pays.
 - Les invités n'ont pas Internet tant que `[guest] authorized` vaut `none`.
 - Les mots de passe et comptes SSH envoyés par UniFi sont ignorés volontairement.

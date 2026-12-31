@@ -1,0 +1,12 @@
+[Unit]
+Description=UniFi : DHCP et DNS des réseaux locaux
+After=network.target
+ConditionPathExists=/var/lib/tuxgate/dnsmasq.conf
+
+[Service]
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/var/lib/tuxgate/dnsmasq.conf --pid-file=
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

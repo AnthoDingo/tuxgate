@@ -1,0 +1,13 @@
+[Unit]
+Description=UniFi : applique la configuration du contrôleur (VLAN, routes, pare-feu, DHCP)
+After=network.target tuxgate-firewall.service
+ConditionPathExists=/etc/tuxgate/gw.conf
+
+[Service]
+ExecStart=/usr/bin/tuxgate run
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

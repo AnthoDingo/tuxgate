@@ -1,0 +1,263 @@
+"""Construction du plan, application avec contrôle, et retour arrière."""
+import configparser
+import hashlib
+import json
+import os
+import shlex
+import socket
+import subprocess
+import tempfile
+import time
+import urllib.parse
+
+from . import dns, firewall, net
+
+KNOWN = {'interfaces', 'services', 'system', 'unifi', 'version', 'versionFormat', 'versionDetail', 'firewall/nat',
+         'firewall/sets', 'firewall/filter', 'firewall/settings', 'routes/static', 'services/radius-profiles'}
+# Services sans équivalent ici : signalés seulement s'ils sont activés dans UniFi
+UNMANAGED = {'idsIps': 'IDS/IPS', 'upnp': 'UPnP', 'igmpProxy': 'proxy IGMP', 'arpInspection': 'inspection ARP'}
+ERRORS = (net.NetError, firewall.Refused, firewall.Unsupported, KeyError, TypeError, ValueError, AttributeError,
+          subprocess.SubprocessError, OSError)
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))  # mode 0600 : la configuration contient des secrets
+    try:
+        with os.fdopen(fd, 'w') as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+def read_json(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+class Plan:
+    def __init__(self, raw, cfg):
+        self.raw, self.warnings = raw, []
+        self.digest = hashlib.sha256(raw.encode()).hexdigest()
+        udapi = json.loads(raw)['udapi']
+        self.ifmap, self.links = net.wanted(udapi, cfg, self.warnings)
+        self.routes = net.wanted_routes(udapi, cfg, self.ifmap, self.warnings)
+        live = net.live()
+        for link in self.links:  # adresses futures des réseaux locaux
+            live.setdefault(link['name'], {'v6': []})['v4'] = link['addrs']
+        fw = firewall.Firewall(udapi, cfg, self.ifmap, live, self.warnings)
+        self.nft = fw.render()
+        self.dynamic = fw.dynamic
+        self.dnsmasq = dns.render(udapi, self.ifmap, cfg.path_in_state('dnsmasq.leases'), self.warnings)
+        for k in sorted(set(udapi) - KNOWN):
+            if udapi[k]:
+                self.warnings.append('section « %s » non gérée' % k)
+        svc = udapi.get('services') or {}
+        for k, label in UNMANAGED.items():
+            if (svc.get(k) or {}).get('enabled'):
+                self.warnings.append('%s activé dans UniFi mais non géré' % label)
+        if len((svc.get('mdns') or {}).get('interfaces') or []) > 1 and svc['mdns'].get('enabled'):
+            self.warnings.append('relais mDNS entre réseaux non géré')
+        if len((svc.get('wanFailover') or {}).get('wanInterfaces') or []) > 1:
+            self.warnings.append('bascule entre plusieurs WAN non gérée')
+        if any(c['config']['name'] == 'AUTHORIZED_GUESTS' for c in udapi['firewall/filter']) \
+                and cfg.guest_authorized == 'none':
+            self.warnings.append('portail invité non géré : les invités n\'ont pas accès à Internet '
+                                 '([guest] authorized = all pour les autoriser tous)')
+        self.warnings = list(dict.fromkeys(self.warnings))
+
+    def validate(self, state_dir):
+        net.run(['nft', '-c', '-f', '-'], stdin=self.nft)
+        if self.dnsmasq:
+            path = os.path.join(state_dir, 'dnsmasq.check')
+            write(path, self.dnsmasq)
+            net.run(['dnsmasq', '--test', '--conf-file=' + path])
+            os.unlink(path)
+
+    def describe(self):
+        out = ['Interfaces :']
+        for x in self.links:
+            what = 'VLAN %d sur %s' % (x['vid'], x['parent']) if x['kind'] == 'vlan' else \
+                'pont de %s' % (', '.join(x['members']) or '(aucun port)')
+            out.append('  %-12s %s %s' % (x['name'], what, ' '.join(x['addrs'])))
+        out.append('Routes :')
+        out += ['  ' + ' '.join(r) for r in self.routes] or ['  (aucune)']
+        out.append('Pare-feu : %d règles nftables' % self.nft.count(' counter '))
+        out.append('DHCP : %d plages, %d baux fixes' % ((self.dnsmasq or '').count('\ndhcp-range='),
+                                                        (self.dnsmasq or '').count('\ndhcp-host=')))
+        if self.warnings:
+            out.append('Avertissements :')
+            out += ['  ! ' + w for w in self.warnings]
+        return '\n'.join(out)
+
+
+class Engine:
+    def __init__(self, cfg, log):
+        self.cfg, self.log = cfg, log
+        self.pending = False  # dernière configuration valide à rétablir
+        self._last_refresh = None
+        os.makedirs(cfg.state_dir, mode=0o700, exist_ok=True)
+        self.f = cfg.path_in_state
+
+    def received(self):
+        """Dernier system_cfg envoyé par le contrôleur (enregistré par l'émulateur), ou None."""
+        cp = configparser.RawConfigParser()
+        try:
+            cp.read(self.cfg.emulator_conf)
+            return cp.get('provisioned', 'system_cfg', fallback=None)
+        except configparser.Error as e:
+            self.log('lecture de %s impossible : %s' % (self.cfg.emulator_conf, e))
+            return None
+
+    def _controller(self):
+        cp = configparser.RawConfigParser()
+        cp.read(self.cfg.emulator_conf)
+        u = urllib.parse.urlsplit(cp.get('gateway', 'url', fallback=''))
+        return (u.hostname, u.port or 80) if u.hostname else None
+
+    def reachable(self):
+        target = self._controller()
+        if not target:
+            return False
+        try:
+            socket.create_connection(target, timeout=3).close()
+            return True
+        except OSError:
+            return False
+
+    def status(self, **kw):
+        s = read_json(self.f('status.json'), {})
+        s.update(kw, at=time.strftime('%Y-%m-%d %H:%M:%S'))
+        write(self.f('status.json'), json.dumps(s, indent=1, ensure_ascii=False))
+
+    def _commit(self, plan):
+        state = read_json(self.f('state.json'), {})
+        # Pare-feu d'abord : aucun nouveau réseau n'existe avant ses règles
+        net.run(['nft', '-f', '-'], stdin=plan.nft)
+        try:
+            failed = net.reconcile(plan.links, plan.routes, state, self.log)
+        finally:
+            write(self.f('state.json'), json.dumps(state))
+        write(self.f('dnsmasq.conf'), plan.dnsmasq or 'port=0\n')
+        net.run(shlex.split(self.cfg.dnsmasq_reload))
+        write(self.f('dynamic.json'), json.dumps(plan.dynamic))
+        self._last_refresh = None
+        self.refresh()
+        return failed
+
+    def apply(self, raw, rollback=True):
+        """Applique ; en cas d'échec ou de perte du contrôleur, revient à la dernière configuration valide."""
+        digest = hashlib.sha256(raw.encode()).hexdigest()
+        try:
+            plan = Plan(raw, self.cfg)
+            plan.validate(self.cfg.state_dir)
+        except ERRORS as e:
+            self.log('configuration REFUSÉE, rien n\'a été modifié : %r' % e if isinstance(e, KeyError)
+                     else 'configuration REFUSÉE, rien n\'a été modifié : %s' % e)
+            self.status(result='refusée', error=str(e), rejected=digest)
+            return False
+        for w in plan.warnings:
+            self.log('avertissement : ' + w)
+        before = self.reachable()
+        error = None
+        try:
+            plan.warnings += self._commit(plan)
+            if before:
+                end = time.monotonic() + self.cfg.check_seconds
+                while not self.reachable():
+                    if time.monotonic() > end:
+                        error = 'contrôleur injoignable après application'
+                        break
+                    time.sleep(1)
+        except ERRORS as e:
+            error = str(e)
+        if error is None:
+            write(self.f('last-good.json'), raw)
+            write(self.f('last-good.nft'), plan.nft)
+            self.status(result='appliquée', error=None, applied=digest, rejected=None, warnings=plan.warnings)
+            self.log('configuration appliquée')
+            return True
+        self.log('ÉCHEC : %s' % error)
+        if rollback:
+            self.rollback()
+        self.status(result='annulée', error=error, rejected=digest)
+        return False
+
+    def rollback(self):
+        if not os.path.exists(self.f('last-good.json')):
+            self.log('pas de configuration précédente : remise à l\'état d\'origine')
+            self.teardown()
+            return
+        self.log('retour à la dernière configuration valide')
+        self.restore_good()
+
+    def restore_good(self):
+        """Réapplique la dernière configuration valide ; réessayé à chaque passage tant que ça échoue
+        (carte réseau pas encore prête au démarrage, par exemple). Ne l'efface jamais."""
+        try:
+            with open(self.f('last-good.json')) as f:
+                self._commit(Plan(f.read(), self.cfg))
+            self.pending = False
+        except ERRORS as e:
+            self.pending = True
+            self.log('dernière configuration valide pas encore rétablie : %s' % e)
+        return not self.pending
+
+    def teardown(self):
+        state = read_json(self.f('state.json'), {})
+        write(self.f('dnsmasq.conf'), 'port=0\n')
+        net.run(shlex.split(self.cfg.dnsmasq_reload), check=False)
+        net.teardown(state, self.log)
+        net.run(['nft', 'delete', 'table', 'inet', firewall.TABLE], check=False)
+        write(self.f('state.json'), json.dumps(state))
+        for n in ('dynamic.json', 'last-good.json', 'last-good.nft'):
+            try:
+                os.unlink(self.f(n))
+            except FileNotFoundError:
+                pass
+        self.status(result='retirée', error=None, applied=None)
+
+    def refresh(self):
+        """Suit les changements d'adresse (WAN en DHCP)."""
+        dynamic = read_json(self.f('dynamic.json'), {})
+        if not dynamic:
+            return
+        script = firewall.refresh_script(dynamic, net.live())
+        if script != self._last_refresh:
+            net.run(['nft', '-f', '-'], stdin=script)
+            self._last_refresh = script
+
+    def tick(self, first=False):
+        """Un passage du service : applique ou simule si le contrôleur a envoyé du nouveau."""
+        raw = self.received()
+        st = read_json(self.f('status.json'), {})
+        if raw:
+            digest = hashlib.sha256(raw.encode()).hexdigest()
+            if self.cfg.mode == 'dry-run':
+                if digest != getattr(self, '_seen', None):
+                    self._seen = digest
+                    try:
+                        plan = Plan(raw, self.cfg)
+                        plan.validate(self.cfg.state_dir)
+                        self.log('SIMULATION, rien n\'est appliqué :\n' + plan.describe())
+                        self.status(result='simulée', error=None)
+                    except ERRORS as e:
+                        self.log('SIMULATION : configuration refusée : %s' % e)
+                        self.status(result='simulée (refusée)', error=str(e))
+                return
+        if self.cfg.mode != 'apply':
+            return
+        if first or self.pending:  # démarrage : d'abord ce qui marchait, la nouveauté ensuite
+            if os.path.exists(self.f('last-good.json')) and not self.restore_good():
+                return
+        if raw and digest not in (st.get('rejected'), st.get('applied')):
+            self.apply(raw)
+        else:
+            self.refresh()

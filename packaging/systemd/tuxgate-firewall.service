@@ -1,0 +1,16 @@
+[Unit]
+Description=UniFi : dernier pare-feu valide, chargé avant le réseau
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target shutdown.target
+After=local-fs.target nftables.service
+Conflicts=shutdown.target
+ConditionPathExists=/var/lib/tuxgate/last-good.nft
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /var/lib/tuxgate/last-good.nft
+
+[Install]
+WantedBy=sysinit.target

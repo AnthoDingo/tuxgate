@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+    # Rend au réseau son état d'origine, sinon les ponts et le pare-feu resteraient orphelins
+    if grep -qs '^mode *= *apply' /etc/tuxgate/gw.conf; then
+        tuxgate restore --yes || true
+    fi
+    systemctl disable --now tuxgate-inform.service tuxgate-apply.service \
+        tuxgate-dnsmasq.service tuxgate-firewall.service || true
+fi

@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+        if [ -n "$2" ]; then
+            systemctl try-restart tuxgate-apply.service tuxgate-inform.service || true
+        fi
+    fi
+    if [ ! -e /etc/tuxgate/gw.conf ]; then
+        echo "tuxgate : le réseau n'a pas été modifié. Étape suivante : sudo tuxgate setup"
+    fi
+fi

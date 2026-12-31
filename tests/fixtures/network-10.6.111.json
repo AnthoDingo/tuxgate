@@ -1,0 +1,1802 @@
+{
+ "udapi": {
+  "interfaces": [
+   {
+    "identification": {
+     "id": "lo",
+     "type": "loopback"
+    },
+    "status": {
+     "enabled": true,
+     "mtu": 65536
+    },
+    "addresses": [
+     {
+      "type": "static",
+      "cidr": "127.0.0.1/8",
+      "version": "v4"
+     },
+     {
+      "type": "static",
+      "cidr": "::1/128",
+      "version": "v6"
+     }
+    ]
+   },
+   {
+    "identification": {
+     "id": "eth1",
+     "type": "ethernet"
+    },
+    "status": {
+     "enabled": true,
+     "comment": "WAN",
+     "baseReachableTime": 30
+    },
+    "addresses": [
+     {
+      "type": "dynamic",
+      "cidr": null,
+      "origin": "dhcp",
+      "version": "v4"
+     }
+    ],
+    "ipv4": {},
+    "ethernet": {
+     "lldp": {
+      "enabled": false
+     }
+    }
+   },
+   {
+    "identification": {
+     "id": "eth0.20",
+     "type": "vlan"
+    },
+    "status": {
+     "enabled": true
+    },
+    "vlan": {
+     "id": 20,
+     "interface": {
+      "id": "eth0"
+     }
+    }
+   },
+   {
+    "identification": {
+     "id": "eth0",
+     "type": "ethernet"
+    },
+    "status": {
+     "enabled": true
+    }
+   },
+   {
+    "identification": {
+     "id": "eth0.30",
+     "type": "vlan"
+    },
+    "status": {
+     "enabled": true
+    },
+    "vlan": {
+     "id": 30,
+     "interface": {
+      "id": "eth0"
+     }
+    }
+   },
+   {
+    "identification": {
+     "id": "br0",
+     "type": "bridge"
+    },
+    "status": {
+     "enabled": true,
+     "comment": "LAN"
+    },
+    "addresses": [
+     {
+      "type": "static",
+      "cidr": "192.168.1.1/24",
+      "version": "v4"
+     }
+    ],
+    "bridge": {
+     "interfaces": [
+      {
+       "id": "eth0"
+      }
+     ],
+     "id": 0
+    }
+   },
+   {
+    "identification": {
+     "id": "br20",
+     "type": "bridge"
+    },
+    "status": {
+     "enabled": true,
+     "comment": "LAN"
+    },
+    "addresses": [
+     {
+      "type": "static",
+      "cidr": "192.168.20.1/24",
+      "version": "v4"
+     }
+    ],
+    "bridge": {
+     "interfaces": [
+      {
+       "id": "eth0.20"
+      }
+     ],
+     "id": 20
+    }
+   },
+   {
+    "identification": {
+     "id": "br30",
+     "type": "bridge"
+    },
+    "status": {
+     "enabled": true,
+     "comment": "LAN"
+    },
+    "addresses": [
+     {
+      "type": "static",
+      "cidr": "192.168.30.1/24",
+      "version": "v4"
+     }
+    ],
+    "bridge": {
+     "interfaces": [
+      {
+       "id": "eth0.30"
+      }
+     ],
+     "id": 30
+    }
+   }
+  ],
+  "services": {
+   "sshServer": {
+    "sshPort": 22,
+    "enabled": true
+   },
+   "systemLog": {
+    "enabled": true,
+    "server": "10.99.0.1",
+    "port": 5514,
+    "level": "info",
+    "prefix": "UBNT"
+   },
+   "lldp": {
+    "enabled": false
+   },
+   "ntpClient": {
+    "enabled": true,
+    "ntpServers": [
+     "0.ubnt.pool.ntp.org",
+     "1.ubnt.pool.ntp.org",
+     "2.ubnt.pool.ntp.org",
+     "3.ubnt.pool.ntp.org"
+    ]
+   },
+   "dhcpServers": [
+    {
+     "enabled": true,
+     "interfaces": [
+      {
+       "id": "br0"
+      }
+     ],
+     "name": "net_Default_br0_192-168-1-0-24",
+     "leaseTime": 86400,
+     "ipVersion": "v4",
+     "rangeStart": "192.168.1.6",
+     "staticLeases": [
+      {
+       "id": "00:00:00:00:00:00",
+       "addresses": [
+        "192.168.1.20"
+       ]
+      },
+      {
+       "id": "02:aa:bb:cc:dd:50",
+       "addresses": [
+        "192.168.1.50"
+       ]
+      }
+     ],
+     "dnsServers": [
+      "192.168.1.1"
+     ],
+     "gatewayAddress": "192.168.1.1",
+     "domain": "localdomain",
+     "rangeStop": "192.168.1.254",
+     "ipv4Netmask": 24
+    },
+    {
+     "enabled": true,
+     "interfaces": [
+      {
+       "id": "br20"
+      }
+     ],
+     "name": "net_IoT_br20_192-168-20-0-24",
+     "leaseTime": 3600,
+     "ipVersion": "v4",
+     "rangeStart": "192.168.20.10",
+     "dnsServers": [
+      "1.1.1.1",
+      "9.9.9.9"
+     ],
+     "gatewayAddress": "192.168.20.1",
+     "domain": "iot.lan",
+     "rangeStop": "192.168.20.200",
+     "ipv4Netmask": 24
+    },
+    {
+     "enabled": true,
+     "interfaces": [
+      {
+       "id": "br30"
+      }
+     ],
+     "name": "net_Invites_br30_192-168-30-0-24",
+     "leaseTime": 3600,
+     "ipVersion": "v4",
+     "rangeStart": "192.168.30.10",
+     "dnsServers": [
+      "192.168.30.1"
+     ],
+     "gatewayAddress": "192.168.30.1",
+     "rangeStop": "192.168.30.200",
+     "ipv4Netmask": 24
+    }
+   ],
+   "dnsForwarder": {
+    "listenInterfaces": [
+     {
+      "id": "br0"
+     },
+     {
+      "id": "br20"
+     },
+     {
+      "id": "br30"
+     }
+    ],
+    "forwardBehavior": "allServers",
+    "enabled": true,
+    "hostRecords": [
+     {
+      "hostName": "unifi.localdomain",
+      "registerNonQualified": true,
+      "address": {
+       "address": "192.0.2.2",
+       "version": "v4"
+      }
+     },
+     {
+      "hostName": "setup.ui.com",
+      "registerNonQualified": false,
+      "address": {
+       "address": "192.168.1.1",
+       "version": "v4"
+      }
+     },
+     {
+      "hostName": "UBNT.localdomain",
+      "registerNonQualified": true,
+      "address": {
+       "address": "192.168.1.1",
+       "version": "v4"
+      }
+     },
+     {
+      "hostName": "unifi.iot.lan",
+      "registerNonQualified": false,
+      "address": {
+       "address": "192.0.2.2",
+       "version": "v4"
+      }
+     },
+     {
+      "hostName": "web.maison.lan",
+      "registerNonQualified": false,
+      "address": {
+       "address": "192.168.1.50",
+       "version": "v4"
+      }
+     },
+     {
+      "hostName": "*.devices.wifiman.me",
+      "registerNonQualified": false,
+      "address": {
+       "address": "192.168.1.1",
+       "version": "v4"
+      }
+     }
+    ]
+   },
+   "idsIps": {
+    "enabled": false,
+    "tor": false,
+    "alien": false,
+    "signatureScheduler": 0
+   },
+   "mdns": {
+    "enabled": true,
+    "interfaces": [
+     {
+      "id": "br0"
+     },
+     {
+      "id": "br20"
+     },
+     {
+      "id": "br30"
+     }
+    ],
+    "reflectFilter": []
+   },
+   "arpInspection": {
+    "enabled": false,
+    "interfaces": [
+     {
+      "id": "dummy"
+     }
+    ]
+   },
+   "bleHTTPTransport": {
+    "enabled": true,
+    "serviceUUID": null,
+    "advertiseName": null,
+    "advertiseMAC": null,
+    "advertiseIPv4": null,
+    "httpHostAddress": "https://127.0.0.1:443"
+   },
+   "wanFailover": {
+    "enabled": true,
+    "wanInterfaces": [
+     {
+      "interface": {
+       "id": "eth1"
+      },
+      "routingTable": 201,
+      "monitors": [
+       {
+        "id": 1,
+        "interval": 3,
+        "timePeriod": 60,
+        "target": "ping.ui.com",
+        "alert": {
+         "lossThreshold": 50
+        }
+       },
+       {
+        "id": 2,
+        "interval": 60,
+        "timePeriod": 86400,
+        "target": "ping.ui.com"
+       }
+      ],
+      "metric": 1,
+      "weight": 99
+     }
+    ]
+   }
+  },
+  "system": {
+   "hostname": "UBNT",
+   "domainName": "localdomain",
+   "dnsServers": [
+    {
+     "type": "static",
+     "address": "1.1.1.1",
+     "version": "v4",
+     "interface": "lo",
+     "priority": 1
+    }
+   ],
+   "arp": {
+    "baseReachableTime": 600
+   },
+   "timezone": "UTC",
+   "fwReleaseChannel": "release"
+  },
+  "unifi": {},
+  "version": 48,
+  "versionFormat": "v2",
+  "versionDetail": {
+   "bridge-firewall": 1,
+   "firewall/settings": 1,
+   "interfaces": 40,
+   "qos": 1,
+   "routes/tables": 1,
+   "services/dhcpServers": 2,
+   "services/discoveryResponder": 1,
+   "services/dpi": 1,
+   "services/igmpProxy": 1,
+   "services/lldp": 1,
+   "services/ntpClient": 1,
+   "services/sshServer": 1,
+   "services/systemLog": 1,
+   "services/upnp": 1,
+   "system/users": 1,
+   "vlans": 1
+  },
+  "firewall/nat": [
+   {
+    "id": 1,
+    "chain": "POSTROUTING",
+    "target": "MASQUERADE",
+    "enabled": true,
+    "log": false,
+    "source": {
+     "sets": [
+      "!ADDRv4_eth1"
+     ]
+    },
+    "outInterface": {
+     "id": "eth1"
+    },
+    "ipVersion": "v4only",
+    "originId": "6b36ae1cc4ce0f0c25e79e82"
+   },
+   {
+    "id": 2,
+    "chain": "PREROUTING",
+    "target": "DNAT",
+    "translation": {
+     "address": "192.168.1.50",
+     "port": "80"
+    },
+    "description": "PortForward DNAT [web]",
+    "enabled": true,
+    "log": false,
+    "protocol": "tcp_udp",
+    "source": {},
+    "destination": {
+     "sets": [
+      "ADDRv4_eth1"
+     ],
+     "port": "8081"
+    },
+    "ipVersion": "v4only"
+   },
+   {
+    "id": 3,
+    "chain": "POSTROUTING",
+    "target": "MASQUERADE",
+    "description": "PortForward MASQUERADE [web]",
+    "enabled": true,
+    "log": false,
+    "protocol": "tcp_udp",
+    "source": {
+     "sets": [
+      "NETv4_br0"
+     ]
+    },
+    "destination": {
+     "address": "192.168.1.50",
+     "port": "80"
+    },
+    "ipVersion": "v4only"
+   },
+   {
+    "id": 4,
+    "chain": "PREROUTING",
+    "target": "DNAT",
+    "translation": {
+     "address": "192.168.1.51",
+     "port": "9000-9010"
+    },
+    "description": "PortForward DNAT [plage]",
+    "enabled": true,
+    "log": true,
+    "protocol": "udp",
+    "source": {
+     "address": "198.51.100.0/24"
+    },
+    "destination": {
+     "sets": [
+      "ADDRv4_eth1"
+     ],
+     "port": "9000-9010"
+    },
+    "ipVersion": "v4only"
+   },
+   {
+    "id": 5,
+    "chain": "POSTROUTING",
+    "target": "MASQUERADE",
+    "description": "PortForward MASQUERADE [plage]",
+    "enabled": true,
+    "log": true,
+    "protocol": "udp",
+    "source": {
+     "sets": [
+      "NETv4_br0"
+     ]
+    },
+    "destination": {
+     "address": "192.168.1.51",
+     "port": "9000-9010"
+    },
+    "ipVersion": "v4only"
+   }
+  ],
+  "firewall/sets": [
+   {
+    "identification": {
+     "name": "unifi_controller_addresse",
+     "type": "address"
+    },
+    "description": "UniFi addresses"
+   },
+   {
+    "identification": {
+     "name": "guest_network",
+     "type": "address"
+    },
+    "description": "guest subnets",
+    "entries": [
+     "192.168.30.0/24"
+    ]
+   },
+   {
+    "identification": {
+     "name": "guest_networkv6",
+     "type": "address"
+    },
+    "description": "IPv6 guest subnets"
+   },
+   {
+    "identification": {
+     "name": "corporate_network",
+     "type": "address"
+    },
+    "description": "corporate subnets",
+    "entries": [
+     "192.168.20.0/24",
+     "192.168.1.0/24",
+     "10.50.0.0/16"
+    ]
+   },
+   {
+    "identification": {
+     "name": "corporate_networkv6",
+     "type": "address"
+    },
+    "description": "IPv6 corporate subnets"
+   },
+   {
+    "identification": {
+     "name": "local_network",
+     "type": "address"
+    },
+    "description": "local subnets (corporate + guest)",
+    "entries": [
+     "192.168.20.0/24",
+     "192.168.1.0/24",
+     "10.50.0.0/16",
+     "192.168.30.0/24"
+    ]
+   },
+   {
+    "identification": {
+     "name": "local_networkv6",
+     "type": "address"
+    },
+    "description": "IPv6 local subnets (corporate + guest)"
+   },
+   {
+    "identification": {
+     "name": "remote_user_vpn_network",
+     "type": "address"
+    },
+    "description": "Remote User VPN subnets"
+   },
+   {
+    "identification": {
+     "name": "remote_client_vpn_network",
+     "type": "address"
+    },
+    "description": "remote client VPN subnets"
+   },
+   {
+    "identification": {
+     "name": "remote_site_vpn_network",
+     "type": "address"
+    },
+    "description": "remote site VPN subnets"
+   },
+   {
+    "identification": {
+     "name": "guest_allow_dns_servers",
+     "type": "address"
+    },
+    "description": "allow dns servers for guests"
+   },
+   {
+    "identification": {
+     "name": "captive_portal_subnets",
+     "type": "address"
+    },
+    "description": "captive portal subnets"
+   },
+   {
+    "identification": {
+     "name": "guest_portal_address",
+     "type": "address"
+    },
+    "description": "guest portal address",
+    "entries": [
+     "10.99.0.1"
+    ]
+   },
+   {
+    "identification": {
+     "name": "wlanconf_1",
+     "type": "mac"
+    }
+   },
+   {
+    "identification": {
+     "name": "6b36ae57c4ce0f0c25e79e90",
+     "type": "address"
+    },
+    "description": "customized-lan-ip",
+    "entries": [
+     "192.168.1.0/24"
+    ]
+   },
+   {
+    "identification": {
+     "name": "guest_portal_ports",
+     "type": "port"
+    },
+    "description": "guest portal ports",
+    "entries": [
+     "8880",
+     "8843"
+    ]
+   },
+   {
+    "identification": {
+     "name": "guest_portal_redirector_p",
+     "type": "port"
+    },
+    "description": "guest portal redirector ports",
+    "entries": [
+     "39080",
+     "39443"
+    ]
+   },
+   {
+    "identification": {
+     "name": "unifi_controller_ports-tc",
+     "type": "port"
+    },
+    "description": "unifi tcp ports",
+    "entries": [
+     "8080"
+    ]
+   },
+   {
+    "identification": {
+     "name": "unifi_controller_ports-ud",
+     "type": "port"
+    },
+    "description": "unifi udp ports",
+    "entries": [
+     "3478"
+    ]
+   },
+   {
+    "identification": {
+     "name": "6b36ae57c4ce0f0c25e79e8d",
+     "type": "port"
+    },
+    "description": "customized-ports-web",
+    "entries": [
+     "80",
+     "443",
+     "8000-8010"
+    ]
+   },
+   {
+    "identification": {
+     "name": "trafficrule_net4_1",
+     "type": "address"
+    },
+    "description": "Network addresses related to Traffic Rule (short_id: 1)",
+    "entries": [
+     "192.168.20.0/24"
+    ]
+   },
+   {
+    "identification": {
+     "name": "trafficrule_net6_1",
+     "type": "address"
+    },
+    "description": "Network addresses related to Traffic Rule (short_id: 1)"
+   }
+  ],
+  "firewall/filter": [
+   {
+    "config": {
+     "name": "INPUT",
+     "policy": "ACCEPT",
+     "logDefault": false
+    },
+    "rules": [
+     {
+      "id": 30001,
+      "target": "WAN_LOCAL",
+      "description": "WAN_LOCAL jump (interface: eth1)",
+      "inInterface": {
+       "id": "eth1"
+      },
+      "ipVersion": "both"
+     },
+     {
+      "id": 30002,
+      "target": "LAN_LOCAL",
+      "description": "LAN_LOCAL jump (interface: br0)",
+      "inInterface": {
+       "id": "br0"
+      },
+      "ipVersion": "both"
+     },
+     {
+      "id": 30003,
+      "target": "LAN_LOCAL",
+      "description": "LAN_LOCAL jump (interface: br20)",
+      "inInterface": {
+       "id": "br20"
+      },
+      "ipVersion": "both"
+     },
+     {
+      "id": 30004,
+      "target": "GUEST_LOCAL",
+      "description": "GUEST_LOCAL jump (interface: br30)",
+      "inInterface": {
+       "id": "br30"
+      },
+      "ipVersion": "both"
+     }
+    ]
+   },
+   {
+    "config": {
+     "name": "FORWARD",
+     "policy": "ACCEPT",
+     "logDefault": false
+    },
+    "rules": [
+     {
+      "id": 30001,
+      "target": "FORWARD_IN",
+      "description": "FORWARD_IN jump",
+      "ipVersion": "both"
+     },
+     {
+      "id": 30002,
+      "target": "FORWARD_OUT",
+      "description": "FORWARD_OUT jump",
+      "ipVersion": "both"
+     }
+    ]
+   },
+   {
+    "config": {
+     "name": "OUTPUT",
+     "policy": "ACCEPT",
+     "logDefault": false
+    }
+   },
+   {
+    "config": {
+     "name": "FORWARD_IN",
+     "logDefault": false
+    },
+    "rules": [
+     {
+      "id": 30001,
+      "target": "WAN_PF_IN",
+      "description": "WAN_IN_PF jump (interface: eth1)",
+      "inInterface": {
+       "id": "eth1"
+      },
+      "ipVersion": "both"
+     },
+     {
+      "id": 30002,
+      "target": "WAN_IN",
+      "description": "WAN_IN jump (interface: eth1)",
+      "inInterface": {
+       "id": "eth1"
+      },
+      "ipVersion": "both"
+     },
+     {
+      "id": 30003,
+      "target": "LAN_IN",
+      "description": "LAN_IN jump (interface: br0)",
+      "inInterface": {
+       "id": "br0"
+      },
+      "ipVersion": "both"
+     },
+     {
+      "id": 30004,
+      "target": "LAN_IN",
+      "description": "LAN_IN jump (interface: br20)",
+      "inInterface": {
+       "id": "br20"
+      },
+      "ipVersion": "both"
+     },
+     {
+      "id": 30005,
+      "target": "GUEST_IN",
+      "description": "GUEST_IN jump (interface: br30)",
+      "inInterface": {
+       "id": "br30"
+      },
+      "ipVersion": "both"
+     }
+    ]
+   },
+   {
+    "config": {
+     "name": "FORWARD_OUT",
+     "logDefault": false
+    },
+    "rules": [
+     {
+      "id": 30001,
+      "target": "WAN_PF_OUT",
+      "description": "WAN_OUT_PF jump (interface: eth1)",
+      "outInterface": {
+       "id": "eth1"
+      },
+      "ipVersion": "both"
+     },
+     {
+      "id": 30002,
+      "target": "WAN_OUT",
+      "description": "WAN_OUT jump (interface: eth1)",
+      "outInterface": {
+       "id": "eth1"
+      },
+      "ipVersion": "both"
+     },
+     {
+      "id": 30003,
+      "target": "LAN_OUT",
+      "description": "LAN_OUT jump (interface: br0)",
+      "outInterface": {
+       "id": "br0"
+      },
+      "ipVersion": "both"
+     },
+     {
+      "id": 30004,
+      "target": "LAN_OUT",
+      "description": "LAN_OUT jump (interface: br20)",
+      "outInterface": {
+       "id": "br20"
+      },
+      "ipVersion": "both"
+     },
+     {
+      "id": 30005,
+      "target": "GUEST_OUT",
+      "description": "GUEST_OUT jump (interface: br30)",
+      "outInterface": {
+       "id": "br30"
+      },
+      "ipVersion": "both"
+     }
+    ]
+   },
+   {
+    "config": {
+     "name": "WAN_LOCAL",
+     "logDefault": false
+    },
+    "rules": [
+     {
+      "id": 20015,
+      "target": "DROP",
+      "description": "gre",
+      "protocol": "gre",
+      "source": {},
+      "destination": {
+       "sets": [
+        "ADDRv4_br0"
+       ]
+      },
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 30001,
+      "target": "RETURN",
+      "description": "[WAN_LOCAL]Allow Established/Related Traffic",
+      "connectionState": [
+       "established",
+       "related"
+      ],
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 30002,
+      "target": "DROP",
+      "description": "[WAN_LOCAL]Block Invalid Traffic",
+      "connectionState": [
+       "invalid"
+      ],
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 30003,
+      "target": "RETURN",
+      "description": "[WANv6_LOCAL]Allow Established/Related Traffic",
+      "connectionState": [
+       "established",
+       "related"
+      ],
+      "ipVersion": "v6only"
+     },
+     {
+      "id": 30004,
+      "target": "DROP",
+      "description": "[WANv6_LOCAL]Block Invalid Traffic",
+      "connectionState": [
+       "invalid"
+      ],
+      "ipVersion": "v6only"
+     },
+     {
+      "id": 30005,
+      "target": "RETURN",
+      "description": "[WANv6_LOCAL]Allow Neighbor Solicitations",
+      "protocol": "icmpv6",
+      "icmpv6Type": "neighbor-solicitation",
+      "ipVersion": "v6only"
+     },
+     {
+      "id": 30006,
+      "target": "RETURN",
+      "description": "[WANv6_LOCAL]Allow neighbor advertisements",
+      "protocol": "icmpv6",
+      "icmpv6Type": "neighbor-advertisement",
+      "ipVersion": "v6only"
+     },
+     {
+      "id": 2147483646,
+      "target": "DROP",
+      "description": "[WANv6_LOCAL]Block All Other Traffic",
+      "log": false,
+      "ipVersion": "v6only"
+     },
+     {
+      "id": 2147483647,
+      "target": "DROP",
+      "description": "[WAN_LOCAL]Block All Other Traffic",
+      "log": false,
+      "ipVersion": "v4only"
+     }
+    ]
+   },
+   {
+    "config": {
+     "name": "WAN_IN",
+     "logDefault": false
+    },
+    "rules": [
+     {
+      "id": 30001,
+      "target": "RETURN",
+      "description": "[WAN_IN]Allow Established/Related Traffic",
+      "connectionState": [
+       "established",
+       "related"
+      ],
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 30002,
+      "target": "DROP",
+      "description": "[WAN_IN]Block Invalid Traffic",
+      "connectionState": [
+       "invalid"
+      ],
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 30003,
+      "target": "RETURN",
+      "description": "[WANv6_IN]Allow Established/Related Traffic",
+      "connectionState": [
+       "established",
+       "related"
+      ],
+      "ipVersion": "v6only"
+     },
+     {
+      "id": 30004,
+      "target": "DROP",
+      "description": "[WANv6_IN]Block Invalid Traffic",
+      "connectionState": [
+       "invalid"
+      ],
+      "ipVersion": "v6only"
+     },
+     {
+      "id": 30005,
+      "target": "RETURN",
+      "description": "[WAN_IN]Allow Port Forward {web}",
+      "protocol": "tcp_udp",
+      "source": {},
+      "destination": {
+       "address": "192.168.1.50",
+       "port": "80"
+      },
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 30006,
+      "target": "RETURN",
+      "description": "[WAN_IN]Allow Port Forward {plage}",
+      "log": true,
+      "protocol": "udp",
+      "source": {
+       "address": "198.51.100.0/24"
+      },
+      "destination": {
+       "address": "192.168.1.51",
+       "port": "9000-9010"
+      },
+      "connectionState": [
+       "new"
+      ],
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 2147483646,
+      "target": "DROP",
+      "description": "[WANv6_IN]Block All Other Traffic",
+      "log": false,
+      "ipVersion": "v6only"
+     },
+     {
+      "id": 2147483647,
+      "target": "DROP",
+      "description": "[WAN_IN]Block All Other Traffic",
+      "log": false,
+      "ipVersion": "v4only"
+     }
+    ]
+   },
+   {
+    "config": {
+     "name": "WAN_OUT",
+     "logDefault": false
+    },
+    "rules": [
+     {
+      "id": 2147483646,
+      "target": "RETURN",
+      "log": false,
+      "ipVersion": "v6only"
+     },
+     {
+      "id": 2147483647,
+      "target": "RETURN",
+      "log": false,
+      "ipVersion": "v4only"
+     }
+    ]
+   },
+   {
+    "config": {
+     "name": "WAN_PF_IN",
+     "logDefault": false
+    },
+    "rules": [
+     {
+      "id": 1213050017,
+      "target": "RETURN",
+      "description": "[WAN_PF_IN] PortForward Accounting [web]",
+      "log": false,
+      "protocol": "tcp_udp",
+      "source": {},
+      "destination": {
+       "address": "192.168.1.50",
+       "port": "80"
+      },
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 2134559341,
+      "target": "RETURN",
+      "description": "[WAN_PF_IN] PortForward Accounting [plage]",
+      "log": false,
+      "protocol": "udp",
+      "source": {
+       "address": "198.51.100.0/24"
+      },
+      "destination": {
+       "address": "192.168.1.51",
+       "port": "9000-9010"
+      },
+      "ipVersion": "v4only"
+     }
+    ]
+   },
+   {
+    "config": {
+     "name": "WAN_PF_OUT",
+     "logDefault": false
+    },
+    "rules": [
+     {
+      "id": 1213050017,
+      "target": "RETURN",
+      "description": "[WAN_PF_OUT] PortForward Accounting [web]",
+      "log": false,
+      "protocol": "tcp_udp",
+      "source": {
+       "address": "192.168.1.50",
+       "port": "80"
+      },
+      "destination": {},
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 2134559341,
+      "target": "RETURN",
+      "description": "[WAN_PF_OUT] PortForward Accounting [plage]",
+      "log": false,
+      "protocol": "udp",
+      "source": {
+       "address": "192.168.1.51",
+       "port": "9000-9010"
+      },
+      "destination": {
+       "address": "198.51.100.0/24"
+      },
+      "ipVersion": "v4only"
+     }
+    ]
+   },
+   {
+    "config": {
+     "name": "LAN_LOCAL",
+     "logDefault": false
+    },
+    "rules": [
+     {
+      "id": 2147483646,
+      "target": "RETURN",
+      "log": false,
+      "ipVersion": "v6only"
+     },
+     {
+      "id": 2147483647,
+      "target": "RETURN",
+      "log": false,
+      "ipVersion": "v4only"
+     }
+    ]
+   },
+   {
+    "config": {
+     "name": "LAN_IN",
+     "logDefault": false
+    },
+    "rules": [
+     {
+      "id": 10001,
+      "target": "DROP",
+      "source": {
+       "sets": [
+        "trafficrule_net4_1"
+       ]
+      },
+      "destination": {
+       "sets": [
+        "!local_network"
+       ]
+      },
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 10002,
+      "target": "DROP",
+      "source": {
+       "sets": [
+        "trafficrule_net6_1"
+       ]
+      },
+      "destination": {
+       "sets": [
+        "!local_networkv6"
+       ]
+      },
+      "ipVersion": "v6only"
+     },
+     {
+      "id": 20000,
+      "target": "RETURN",
+      "description": "etablies",
+      "protocol": "all",
+      "source": {},
+      "destination": {},
+      "connectionState": [
+       "established",
+       "related"
+      ],
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 20001,
+      "target": "RETURN",
+      "description": "IoT web vers LAN",
+      "protocol": "tcp",
+      "source": {
+       "address": "192.168.20.0/24"
+      },
+      "destination": {
+       "sets": [
+        "6b36ae57c4ce0f0c25e79e90",
+        "6b36ae57c4ce0f0c25e79e8d"
+       ]
+      },
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 20002,
+      "target": "DROP",
+      "description": "bloque IoT vers LAN",
+      "log": true,
+      "protocol": "all",
+      "source": {
+       "address": "192.168.20.0/24"
+      },
+      "destination": {
+       "sets": [
+        "6b36ae57c4ce0f0c25e79e90"
+       ]
+      },
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 20003,
+      "target": "REJECT",
+      "description": "rejet ssh",
+      "protocol": "tcp",
+      "source": {
+       "address": "192.168.20.0/24"
+      },
+      "destination": {
+       "port": "22"
+      },
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 20010,
+      "target": "DROP",
+      "description": "mac",
+      "protocol": "all",
+      "source": {
+       "mac": "02:aa:bb:cc:dd:99"
+      },
+      "destination": {},
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 20011,
+      "target": "DROP",
+      "description": "ping",
+      "protocol": "icmp",
+      "source": {
+       "sets": [
+        "NETv4_br20"
+       ]
+      },
+      "destination": {
+       "sets": [
+        "NETv4_br0"
+       ]
+      },
+      "icmpType": "echo-request",
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 20012,
+      "target": "DROP",
+      "description": "sauf-tcp",
+      "protocol": "!tcp",
+      "source": {
+       "address": "192.168.20.77"
+      },
+      "destination": {},
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 20014,
+      "target": "DROP",
+      "description": "multi",
+      "protocol": "tcp_udp",
+      "source": {
+       "address": "192.168.20.5-192.168.20.9"
+      },
+      "destination": {
+       "port": "100,200-210"
+      },
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 60001,
+      "target": "RETURN",
+      "description": "[LAN_IN]Allow Network 192.168.20.0/24 Traffic",
+      "source": {
+       "address": "192.168.20.0/24"
+      },
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 60002,
+      "target": "RETURN",
+      "description": "[LAN_IN]Allow Network 192.168.1.0/24 Traffic",
+      "source": {
+       "address": "192.168.1.0/24"
+      },
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 2147483646,
+      "target": "RETURN",
+      "log": false,
+      "ipVersion": "v6only"
+     },
+     {
+      "id": 2147483647,
+      "target": "RETURN",
+      "log": false,
+      "ipVersion": "v4only"
+     }
+    ]
+   },
+   {
+    "config": {
+     "name": "LAN_OUT",
+     "logDefault": false
+    },
+    "rules": [
+     {
+      "id": 60001,
+      "target": "RETURN",
+      "description": "[LAN_OUT]Allow Network 192.168.20.0/24 Traffic",
+      "destination": {
+       "address": "192.168.20.0/24"
+      },
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 60002,
+      "target": "RETURN",
+      "description": "[LAN_OUT]Allow Network 192.168.1.0/24 Traffic",
+      "destination": {
+       "address": "192.168.1.0/24"
+      },
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 60003,
+      "target": "RETURN",
+      "description": "[LAN_OUT]Allow Network 10.50.0.0/16 Traffic",
+      "destination": {
+       "address": "10.50.0.0/16"
+      },
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 60004,
+      "target": "RETURN",
+      "description": "[LANv6_OUT]Allow Virtual Network Traffic",
+      "destination": {
+       "sets": [
+        "corporate_networkv6"
+       ]
+      },
+      "ipVersion": "v6only"
+     },
+     {
+      "id": 2147483646,
+      "target": "RETURN",
+      "log": false,
+      "ipVersion": "v6only"
+     },
+     {
+      "id": 2147483647,
+      "target": "RETURN",
+      "log": false,
+      "ipVersion": "v4only"
+     }
+    ]
+   },
+   {
+    "config": {
+     "name": "AUTHORIZED_GUESTS",
+     "logDefault": false
+    },
+    "rules": [
+     {
+      "id": 30001,
+      "target": "RETURN",
+      "description": "[AUTHORIZED_GUESTS]accept authorized guests",
+      "source": {
+       "sets": [
+        "authorized_guests"
+       ]
+      },
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 2147483646,
+      "target": "DROP",
+      "log": false,
+      "ipVersion": "v6only"
+     },
+     {
+      "id": 2147483647,
+      "target": "DROP",
+      "log": false,
+      "ipVersion": "v4only"
+     }
+    ]
+   },
+   {
+    "config": {
+     "name": "GUEST_LOCAL",
+     "logDefault": false
+    },
+    "rules": [
+     {
+      "id": 30001,
+      "target": "RETURN",
+      "description": "[GUEST_LOCAL]allow DNS",
+      "protocol": "tcp_udp",
+      "destination": {
+       "port": "53"
+      },
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 30002,
+      "target": "RETURN",
+      "description": "[GUEST_LOCAL]allow ICMP",
+      "protocol": "icmp",
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 30003,
+      "target": "RETURN",
+      "description": "[GUEST_LOCAL]Allow DHCP",
+      "protocol": "udp",
+      "source": {
+       "port": "68"
+      },
+      "destination": {
+       "port": "67"
+      },
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 30004,
+      "target": "RETURN",
+      "description": "[GUEST_LOCAL]Allow Hotspot Portal Redirects",
+      "protocol": "tcp",
+      "destination": {
+       "sets": [
+        "guest_portal_redirector_p"
+       ]
+      },
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 30005,
+      "target": "RETURN",
+      "description": "[GUESTv6_LOCAL]allow DNS",
+      "protocol": "udp",
+      "destination": {
+       "port": "53"
+      },
+      "ipVersion": "v6only"
+     },
+     {
+      "id": 30006,
+      "target": "RETURN",
+      "description": "[GUESTv6_LOCAL]allow ICMPv6",
+      "protocol": "icmpv6",
+      "ipVersion": "v6only"
+     },
+     {
+      "id": 30007,
+      "target": "RETURN",
+      "description": "[GUESTv6_LOCAL]Allow DHCPv6",
+      "protocol": "udp",
+      "source": {
+       "port": "546"
+      },
+      "destination": {
+       "port": "547"
+      },
+      "ipVersion": "v6only"
+     },
+     {
+      "id": 2147483646,
+      "target": "DROP",
+      "log": false,
+      "ipVersion": "v6only"
+     },
+     {
+      "id": 2147483647,
+      "target": "DROP",
+      "log": false,
+      "ipVersion": "v4only"
+     }
+    ]
+   },
+   {
+    "config": {
+     "name": "GUEST_IN",
+     "logDefault": false
+    },
+    "rules": [
+     {
+      "id": 10001,
+      "target": "DROP",
+      "source": {
+       "sets": [
+        "trafficrule_net4_1"
+       ]
+      },
+      "destination": {
+       "sets": [
+        "!local_network"
+       ]
+      },
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 10002,
+      "target": "DROP",
+      "source": {
+       "sets": [
+        "trafficrule_net6_1"
+       ]
+      },
+      "destination": {
+       "sets": [
+        "!local_networkv6"
+       ]
+      },
+      "ipVersion": "v6only"
+     },
+     {
+      "id": 30001,
+      "target": "RETURN",
+      "description": "[GUEST_IN]Allow Public DNS",
+      "protocol": "tcp_udp",
+      "destination": {
+       "port": "53"
+      },
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 30002,
+      "target": "RETURN",
+      "description": "[GUEST_IN]Allow Hotspot Portal Authentication",
+      "destination": {
+       "sets": [
+        "guest_portal_address",
+        "guest_portal_ports"
+       ]
+      },
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 30003,
+      "target": "RETURN",
+      "description": "[GUEST_IN]Allow Hotspot Portal",
+      "protocol": "tcp",
+      "destination": {
+       "sets": [
+        "captive_portal_subnets"
+       ],
+       "port": "443"
+      },
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 30004,
+      "target": "RETURN",
+      "description": "[GUEST_IN]allow packets to allow subnets",
+      "destination": {
+       "sets": [
+        "guest_pre_allow"
+       ]
+      },
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 30005,
+      "target": "DROP",
+      "description": "[GUEST_IN]Block Restricted Traffic",
+      "destination": {
+       "sets": [
+        "guest_restricted"
+       ]
+      },
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 30006,
+      "target": "DROP",
+      "description": "[GUEST_IN]Block Virtual Network Traffic",
+      "destination": {
+       "sets": [
+        "corporate_network"
+       ]
+      },
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 30007,
+      "target": "DROP",
+      "description": "[GUEST_IN]Block Traffic To VPN Servers",
+      "destination": {
+       "sets": [
+        "remote_user_vpn_network"
+       ]
+      },
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 30008,
+      "target": "AUTHORIZED_GUESTS",
+      "description": "[GUEST_IN]Block Unauthorized Traffic",
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 30009,
+      "target": "DROP",
+      "description": "[GUESTv6_IN]Block Virtual Network Traffic",
+      "destination": {
+       "sets": [
+        "corporate_networkv6"
+       ]
+      },
+      "ipVersion": "v6only"
+     },
+     {
+      "id": 30010,
+      "target": "RETURN",
+      "description": "[GUESTv6_IN]Allow Network Invites Traffic",
+      "source": {
+       "sets": [
+        "NETv6_br30"
+       ]
+      },
+      "ipVersion": "v6only"
+     },
+     {
+      "id": 60001,
+      "target": "RETURN",
+      "description": "[GUEST_IN]Allow Network 192.168.30.0/24 Traffic",
+      "source": {
+       "address": "192.168.30.0/24"
+      },
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 2147483646,
+      "target": "RETURN",
+      "log": false,
+      "ipVersion": "v6only"
+     },
+     {
+      "id": 2147483647,
+      "target": "RETURN",
+      "log": false,
+      "ipVersion": "v4only"
+     }
+    ]
+   },
+   {
+    "config": {
+     "name": "GUEST_OUT",
+     "logDefault": false
+    },
+    "rules": [
+     {
+      "id": 60001,
+      "target": "RETURN",
+      "description": "[GUEST_OUT]Allow Network 192.168.30.0/24 Traffic",
+      "destination": {
+       "address": "192.168.30.0/24"
+      },
+      "ipVersion": "v4only"
+     },
+     {
+      "id": 2147483646,
+      "target": "RETURN",
+      "log": false,
+      "ipVersion": "v6only"
+     },
+     {
+      "id": 2147483647,
+      "target": "RETURN",
+      "log": false,
+      "ipVersion": "v4only"
+     }
+    ]
+   }
+  ],
+  "firewall/settings": {
+   "conntrackModules": {
+    "sip": false,
+    "ftp": true,
+    "gre": true,
+    "h323": true,
+    "pptp": true,
+    "tftp": true
+   },
+   "conntrackTimeouts": {
+    "icmp": 30,
+    "other": 600,
+    "tcpClose": 10,
+    "tcpCloseWait": 60,
+    "tcpEstablished": 7440,
+    "tcpFinWait": 120,
+    "tcpLastAck": 30,
+    "tcpSynRecv": 60,
+    "tcpSynSent": 120,
+    "tcpTimeWait": 120,
+    "udpOther": 30,
+    "udpStream": 180
+   }
+  },
+  "routes/static": [
+   {
+    "enabled": true,
+    "type": "gateway",
+    "destination": "10.50.0.0/16",
+    "distance": 1,
+    "description": "STATIC_ROUTE:6b36aea7c4ce0f0c25e79ea5",
+    "gateway": "192.168.1.60"
+   },
+   {
+    "enabled": true,
+    "type": "blackhole",
+    "destination": "10.66.0.0/16",
+    "distance": 5,
+    "description": "STATIC_ROUTE:6b36aea7c4ce0f0c25e79ea8"
+   }
+  ]
+ }
+}

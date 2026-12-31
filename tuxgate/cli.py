@@ -1,0 +1,314 @@
+"""Commande tuxgate."""
+import argparse
+import configparser
+import hashlib
+import json
+import os
+import platform
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import urllib.request
+
+from . import __version__, net
+from .config import CONF, Config, ConfigError
+from .engine import ERRORS, Engine, Plan, read_json, write
+
+SERVICES = ['tuxgate-dnsmasq.service', 'tuxgate-apply.service', 'tuxgate-inform.service',
+            'tuxgate-firewall.service']
+UOS_API = ('https://fw-update.ubnt.com/api/firmware-latest?filter=eq~~product~~unifi-os-server'
+           '&filter=eq~~channel~~release&filter=eq~~platform~~linux-%s')
+UOS_HOSTS = ('https://fw-download.ubnt.com/', 'https://fw-update.ui.com/', 'https://fw-update.ubnt.com/')
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def systemctl(*args, check=True):
+    return subprocess.run(['systemctl', *args], check=check)
+
+
+def fetch(url):
+    return urllib.request.urlopen(
+        urllib.request.Request(url, headers={'User-Agent': 'tuxgate/' + __version__}), timeout=60)
+
+
+def ask(question, assume):
+    if assume:
+        return True
+    try:
+        return input(question + ' [o/N] ').strip().lower() in ('o', 'oui', 'y', 'yes')
+    except EOFError:
+        return False
+
+
+def emulator_edit(cfg, fn):
+    """Modifie la configuration de l'émulateur, service arrêté (il réécrit ce fichier lui-même)."""
+    systemctl('stop', 'tuxgate-inform.service', check=False)
+    cp = configparser.RawConfigParser()
+    cp.read(cfg.emulator_conf)
+    fn(cp)
+    with open(cfg.emulator_conf + '.new', 'w', opener=lambda p, f: os.open(p, f, 0o600)) as f:
+        cp.write(f)
+    os.replace(cfg.emulator_conf + '.new', cfg.emulator_conf)
+
+
+def set_lan_realif(cfg, bridge):
+    """Les statistiques du LAN se lisent sur le pont une fois celui-ci créé."""
+    lan = next(k for k in cfg.ports if k != cfg.wan)
+
+    def fn(cp):
+        ports = json.loads(cp.get('gateway', 'ports'))
+        for p in ports:
+            if p['ifname'] == lan:
+                p['realif'] = bridge or cfg.ports[lan]
+        cp.set('gateway', 'ports', json.dumps(ports))
+    emulator_edit(cfg, fn)
+
+
+def set_mode(mode):
+    with open(CONF) as f:
+        lines = f.read().splitlines()
+    lines = ['mode = ' + mode if x.replace(' ', '').startswith('mode=') else x for x in lines]
+    with open(CONF, 'w') as f:
+        f.write('\n'.join(lines) + '\n')
+
+
+def cmd_setup(a):
+    live = {k: v for k, v in net.live().items() if k != 'lo'}
+    if not a.wan or not a.lan:
+        log('Interfaces :')
+        for k, v in live.items():
+            log('  %-15s %s %s' % (k, v['mac'], ' '.join(v['v4'])))
+    try:
+        wan = a.wan or input('Interface WAN (Internet) : ').strip()
+        lan = a.lan or input('Interface LAN (réseau local) : ').strip()
+        url = a.controller or input('Adresse du contrôleur UniFi (IP, ou 127.0.0.1 si sur cette machine) : ').strip()
+    except EOFError:
+        sys.exit('Précisez --wan, --lan et --controller')
+    if wan not in live or lan not in live or wan == lan:
+        sys.exit('Interfaces invalides : %s / %s' % (wan, lan))
+    if '://' not in url:
+        url = 'http://%s:8080/inform' % url
+    if os.path.exists(CONF) and not ask('%s existe : le remplacer ? L\'adoption sera à refaire.' % CONF, a.yes):
+        sys.exit(1)
+    os.makedirs(os.path.dirname(CONF), exist_ok=True)
+    with open(CONF, 'w') as f:
+        f.write('''[general]
+# dry-run : affiche ce qui serait fait ; apply : applique réellement (« tuxgate enable »)
+mode = dry-run
+wan = eth1
+
+[ports]
+# port de la Gateway Lite émulée = interface Linux
+eth0 = %s
+eth1 = %s
+
+[safety]
+# Retour arrière si le contrôleur reste injoignable après une application
+check_seconds = 20
+# Réseaux toujours autorisés vers cette machine, même si UniFi les bloque.
+# Indispensable si vous l'administrez par le WAN. Exemple : 203.0.113.10/32
+always_allow = %s
+
+[guest]
+# Le portail invité n'est pas géré. none : invités sans Internet ; all : tous autorisés
+authorized = none
+''' % (lan, wan, a.always_allow or ''))
+    cfg = Config()
+    os.makedirs(cfg.state_dir, mode=0o700, exist_ok=True)
+    ip = live[lan]['v4'][0].split('/')[0] if live[lan]['v4'] else '192.168.1.1'
+    ports = [{'ifname': 'eth0', 'name': 'LAN', 'type': 'lan', 'realif': lan},
+             {'ifname': 'eth1', 'name': 'WAN', 'type': 'wan', 'realif': wan}]
+    write(cfg.emulator_conf, '''[global]
+pid_file = /run/tuxgate-inform.pid
+disable_broadcast = True
+
+[gateway]
+device = UXG
+ports = %s
+lan_ip = %s
+lan_mac = %s
+url = %s
+dhcp_lease_file = %s
+dhcp_lease_format = dnsmasq
+''' % (json.dumps(ports), ip, live[lan]['mac'], url, cfg.path_in_state('dnsmasq.leases')))
+    write(cfg.path_in_state('inform.env'), 'UNIFI_ADOPT_URL=%s\n' % url)
+    systemctl('enable', *SERVICES)
+    systemctl('restart', 'tuxgate-apply.service', 'tuxgate-inform.service')
+    log('''
+Configuré en mode simulation : rien n'est modifié sur le réseau.
+  1. Dans UniFi Network > Devices, adoptez la « Gateway Lite » (elle apparaît en moins d'une minute)
+  2. tuxgate plan      montre ce qui serait appliqué
+  3. tuxgate enable    applique et passe en pilotage réel''')
+
+
+def current_plan(cfg):
+    raw = Engine(cfg, log).received()
+    if not raw:
+        sys.exit('Aucune configuration reçue : la passerelle est-elle adoptée dans UniFi ?')
+    return raw, Plan(raw, cfg)
+
+
+def foreign_firewalls():
+    """Tables d'autres outils (Docker, ufw...) qui bloquent le transit par défaut."""
+    try:
+        data = json.loads(net.run(['nft', '-j', 'list', 'chains']).stdout)['nftables']
+    except ERRORS:
+        return []
+    return ['%s %s' % (c['chain']['family'], c['chain']['table']) for c in data if 'chain' in c
+            and c['chain'].get('hook') in ('forward', 'input') and c['chain'].get('policy') == 'drop'
+            and c['chain']['table'] != 'tuxgate']
+
+
+def cmd_plan(a):
+    cfg = Config()
+    _, plan = current_plan(cfg)
+    log(plan.describe())
+    if a.verbose:
+        log('\n--- nftables ---\n%s\n--- dnsmasq ---\n%s' % (plan.nft, plan.dnsmasq))
+    plan.validate(cfg.state_dir)
+    log('Validation : correcte')
+    for t in dict.fromkeys(foreign_firewalls()):
+        log('! la table %s bloque par défaut : elle s\'ajoute aux règles UniFi et peut couper le routage' % t)
+
+
+def cmd_enable(a):
+    cfg = Config()
+    cmd_plan(argparse.Namespace(verbose=False))
+    if not ask('Appliquer cette configuration au réseau de cette machine ?', a.yes):
+        sys.exit(1)
+    raw, plan = current_plan(cfg)
+    systemctl('stop', 'tuxgate-apply.service', check=False)
+    ok = Engine(cfg, log).apply(raw)
+    if ok:
+        set_mode('apply')
+        systemctl('enable', '-q', *SERVICES)
+        lan = cfg.ports[next(k for k in cfg.ports if k != cfg.wan)]
+        set_lan_realif(cfg, next((x['name'] for x in plan.links if lan in x.get('members', [])), None))
+    systemctl('restart', 'tuxgate-apply.service', 'tuxgate-inform.service')
+    sys.exit(0 if ok else 1)
+
+
+def cmd_restore(a):
+    cfg = Config()
+    if not ask('Retirer tout ce qu\'UniFi a configuré ici et repasser en simulation ?', a.yes):
+        sys.exit(1)
+    systemctl('stop', 'tuxgate-apply.service', check=False)
+    set_mode('dry-run')
+    Engine(cfg, log).teardown()
+    set_lan_realif(cfg, None)
+    systemctl('restart', 'tuxgate-apply.service', 'tuxgate-inform.service', check=False)
+
+
+def cmd_status(a):
+    cfg = Config()
+    cp = configparser.RawConfigParser()
+    cp.read(cfg.emulator_conf)
+    log('Mode          : %s' % cfg.mode)
+    log('Contrôleur    : %s' % cp.get('gateway', 'url', fallback='?'))
+    log('Adoptée       : %s' % ('oui' if cp.getboolean('gateway', 'is_adopted', fallback=False) else 'non'))
+    st = read_json(cfg.path_in_state('status.json'), {})
+    log('Dernier état  : %s (%s)' % (st.get('result', 'aucun'), st.get('at', '-')))
+    if st.get('error'):
+        log('Erreur        : %s' % st['error'])
+    for w in st.get('warnings') or []:
+        log('  ! ' + w)
+
+
+def cmd_run(a):
+    cfg = Config()
+    engine, stop = Engine(cfg, log), threading.Event()
+    for s in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(s, lambda *_: stop.set())
+    first = True
+    while not stop.is_set():
+        try:
+            engine.tick(first)
+            first = False
+        except ERRORS as e:
+            log('erreur : %s' % e)
+        stop.wait(a.interval)
+
+
+def cmd_apply(a):
+    cfg = Config()
+    raw, _ = current_plan(cfg)
+    sys.exit(0 if Engine(cfg, log).apply(raw) else 1)
+
+
+def cmd_install_server(a):
+    arch = {'x86_64': 'x64', 'aarch64': 'arm64'}.get(platform.machine())
+    if not arch:
+        sys.exit('Architecture non prise en charge par UniFi OS Server')
+    if not shutil.which('podman'):
+        sys.exit('podman est requis : apt install podman slirp4netns uidmap')
+    with fetch(UOS_API % arch) as r:
+        fw = json.load(r)['_embedded']['firmware'][0]
+    url, want = fw['_links']['data']['href'], fw['sha256_checksum']
+    if not url.startswith(UOS_HOSTS):
+        sys.exit('URL inattendue : %s' % url)
+    log('UniFi OS Server %s, %d Mo, depuis %s' % (fw['version'], fw['file_size'] // 10**6, url))
+    if not ask('Télécharger et lancer l\'installateur d\'Ubiquiti (soumis à leurs conditions) ?', a.yes):
+        sys.exit(1)
+    cache = '/var/cache/tuxgate'
+    os.makedirs(cache, mode=0o700, exist_ok=True)
+    path, h = os.path.join(cache, 'unifi-os-server'), hashlib.sha256()
+    with fetch(url) as r, open(path, 'wb') as f:
+        while chunk := r.read(1 << 20):
+            f.write(chunk)
+            h.update(chunk)
+    if h.hexdigest() != want:
+        os.unlink(path)
+        sys.exit('Somme SHA-256 incorrecte : fichier supprimé')
+    log('SHA-256 vérifié')
+    if a.download_only:
+        log(path)
+        return
+    os.chmod(path, 0o700)
+    code = subprocess.run([path]).returncode
+    os.unlink(path)
+    sys.exit(code)
+
+
+def main():
+    p = argparse.ArgumentParser(prog='tuxgate', description='Linux piloté comme une passerelle UniFi')
+    p.add_argument('--version', action='version', version=__version__)
+    sub = p.add_subparsers(dest='cmd', required=True)
+
+    def add(name, fn, text):
+        s = sub.add_parser(name, help=text, description=text)
+        s.set_defaults(fn=fn)
+        return s
+    s = add('setup', cmd_setup, 'configure les interfaces et le contrôleur (simulation)')
+    s.add_argument('--wan')
+    s.add_argument('--lan')
+    s.add_argument('--controller', help='IP du contrôleur ou URL inform')
+    s.add_argument('--always-allow', help='réseaux toujours autorisés vers cette machine')
+    s.add_argument('-y', '--yes', action='store_true')
+    s = add('plan', cmd_plan, 'montre ce qui serait appliqué')
+    s.add_argument('-v', '--verbose', action='store_true')
+    add('enable', cmd_enable, 'applique et passe en pilotage réel').add_argument('-y', '--yes', action='store_true')
+    add('restore', cmd_restore, 'retire tout et revient en simulation').add_argument('-y', '--yes', action='store_true')
+    add('status', cmd_status, 'état actuel')
+    s = add('install-server', cmd_install_server, 'télécharge et installe UniFi OS Server')
+    s.add_argument('--download-only', action='store_true')
+    s.add_argument('-y', '--yes', action='store_true')
+    add('apply', cmd_apply, 'applique une fois (utilisé par les tests)')
+    add('run', cmd_run, 'service').add_argument('--interval', type=float, default=10)
+    a = p.parse_args()
+    try:
+        if a.cmd != 'install-server' and os.geteuid() != 0:
+            sys.exit('À lancer en root')
+        a.fn(a)
+    except ConfigError as e:
+        sys.exit('Configuration : %s' % e)
+    except ERRORS as e:
+        sys.exit('Erreur : %s' % e)
+
+
+if __name__ == '__main__':
+    main()

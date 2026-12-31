@@ -1,0 +1,87 @@
+"""DHCP et DNS local : services.dhcpServers et services.dnsForwarder -> dnsmasq."""
+import ipaddress
+import re
+
+HOST = re.compile(r'^(?=.{1,253}$)[A-Za-z0-9_]([A-Za-z0-9_-]{0,62})(\.[A-Za-z0-9_]([A-Za-z0-9_-]{0,62}))*$')
+MAC = re.compile(r'(?i)^[0-9a-f]{2}(:[0-9a-f]{2}){5}')
+DHCP_KEYS = {'enabled', 'interfaces', 'name', 'leaseTime', 'ipVersion', 'rangeStart', 'rangeStop', 'staticLeases',
+             'dnsServers', 'gatewayAddress', 'domain', 'ipv4Netmask'}
+
+
+def ip4(v):
+    return str(ipaddress.IPv4Address(v))
+
+
+def host(v):
+    v = str(v)
+    if not HOST.fullmatch(v) or '\n' in v:
+        raise ValueError('nom invalide : %r' % v[:60])
+    return v
+
+
+def render(udapi, ifmap, lease_file, warnings):
+    svc = udapi.get('services') or {}
+    fwd = svc.get('dnsForwarder') or {}
+    out = ['# Généré par tuxgate : ne pas modifier', 'bind-dynamic', 'except-interface=lo',
+           'no-hosts', 'domain-needed', 'dhcp-authoritative', 'dhcp-leasefile=%s' % lease_file]
+    listen, body = [], []
+    for i in fwd.get('listenInterfaces') or []:
+        listen.append(ifmap(str(i['id'])))
+
+    if fwd.get('enabled'):
+        ups = [str(ipaddress.ip_address(d['address'])) for d in (udapi.get('system') or {}).get('dnsServers') or []
+               if d.get('address')]
+        if ups:
+            body += ['no-resolv'] + ['server=%s' % u for u in ups]
+        if fwd.get('forwardBehavior') == 'allServers':
+            body.append('all-servers')
+        for r in fwd.get('hostRecords') or []:
+            try:
+                addr, name = str(ipaddress.ip_address(r['address']['address'])), str(r['hostName'])
+                if name.startswith('*.'):
+                    body.append('address=/%s/%s' % (host(name[2:]), addr))
+                else:
+                    names = [host(name)]
+                    if r.get('registerNonQualified') and '.' in name:
+                        names.append(name.split('.')[0])
+                    body.append('host-record=%s,%s' % (','.join(names), addr))
+            except (KeyError, TypeError, ValueError) as e:
+                warnings.append('enregistrement DNS ignoré : %s' % e)
+    else:
+        body.append('port=0')
+
+    for s in svc.get('dhcpServers') or []:
+        if not s.get('enabled'):
+            continue
+        label = str(s.get('name'))[:60]
+        if s.get('ipVersion', 'v4') != 'v4':
+            warnings.append('DHCP %s : IPv6 non géré' % label)
+            continue
+        extra = set(s) - DHCP_KEYS
+        if extra:
+            warnings.append('DHCP %s : options ignorées : %s' % (label, ', '.join(sorted(extra))))
+        prefix = int(s['ipv4Netmask'])
+        mask = str(ipaddress.ip_network('0.0.0.0/%d' % prefix).netmask)
+        for i in s.get('interfaces') or []:
+            dev = ifmap(str(i['id']))
+            listen.append(dev)
+            tag = re.sub(r'\W', '_', dev)
+            body.append('dhcp-range=set:%s,%s,%s,%s,%d' % (
+                tag, ip4(s['rangeStart']), ip4(s['rangeStop']), mask, max(120, int(s.get('leaseTime', 86400)))))
+            if s.get('gatewayAddress'):
+                body.append('dhcp-option=tag:%s,option:router,%s' % (tag, ip4(s['gatewayAddress'])))
+            if s.get('dnsServers'):
+                body.append('dhcp-option=tag:%s,option:dns-server,%s' % (tag, ','.join(map(ip4, s['dnsServers']))))
+            if s.get('domain'):
+                body.append('dhcp-option=tag:%s,option:domain-name,%s' % (tag, host(s['domain'])))
+        for lease in s.get('staticLeases') or []:
+            mac = str(lease.get('id'))
+            if mac == '00:00:00:00:00:00':  # entrée fictive du contrôleur
+                continue
+            if not MAC.fullmatch(mac) or not lease.get('addresses'):
+                warnings.append('bail fixe ignoré : %r' % mac[:40])
+                continue
+            body.append('dhcp-host=%s,%s' % (mac.lower(), ip4(lease['addresses'][0])))
+    if not listen:
+        return None
+    return '\n'.join(out + ['interface=%s' % d for d in dict.fromkeys(listen)] + body) + '\n'

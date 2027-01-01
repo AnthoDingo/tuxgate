@@ -1,6 +1,12 @@
 #!/bin/sh
 set -e
 if [ "$1" = configure ]; then
+    # The gateway model chosen at installation, read by "tuxgate setup"
+    . /usr/share/debconf/confmodule
+    db_get tuxgate/gateway
+    mkdir -p /etc/tuxgate
+    echo "$RET" > /etc/tuxgate/model
+    db_stop
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload
         if [ -n "$2" ]; then

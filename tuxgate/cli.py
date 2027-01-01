@@ -77,12 +77,15 @@ def set_mode(mode):
         f.write('\n'.join(lines) + '\n')
 
 
+FIBER_FIRMWARE = '6.1.14.37529'  # announced when the controller accepted the Gateway Fiber
+
+
 def layout(lan, wan, wan2=''):
     """What "setup" writes for the emulated gateway: its model, and how its ports map to Linux interfaces.
 
-    Without a second WAN it is the emulator's Gateway Lite (eth0 = LAN, eth1 = WAN). With one it presents the model
-    of a UniFi Cloud Gateway Fiber (UCGF), whose ports are named as in its UniFi configuration: WAN1 is eth6 and
-    WAN2 is eth5. The controller accepting that model is not verified (see the README).
+    Without a second WAN it is the emulator's Gateway Lite (eth0 = LAN, eth1 = WAN). With one it presents a Gateway
+    Fiber (UXG-Fiber), whose ports are named as in its UniFi configuration: WAN1 is eth4 and WAN2 is eth6. A Cloud
+    Gateway cannot be used here: the controller never offers to adopt one.
     -> {'wan': name of the WAN in [ports], 'wan2', 'ports': {emulated name: Linux interface} for gw.conf,
         'emulated': port list of the emulator, 'device', 'display'}"""
     if not wan2:
@@ -90,17 +93,27 @@ def layout(lan, wan, wan2=''):
                 'ports': {'eth0': lan, 'eth1': wan},
                 'emulated': [{'ifname': 'eth0', 'name': 'LAN', 'type': 'lan', 'realif': lan},
                              {'ifname': 'eth1', 'name': 'WAN', 'type': 'wan', 'realif': wan}]}
-    return {'wan': 'eth6', 'wan2': 'eth5', 'device': 'UCGF', 'display': 'UniFi Cloud Gateway Fiber',
-            'ports': {'eth0': lan, 'eth5': wan2, 'eth6': wan},
+    return {'wan': 'eth4', 'wan2': 'eth6', 'device': 'UXGA6AA', 'display': 'Gateway Fiber',
+            'ports': {'eth0': lan, 'eth4': wan, 'eth6': wan2},
             # the first WAN listed is the one the emulator reports routes and gateways for
             'emulated': [{'ifname': 'eth0', 'name': 'LAN', 'type': 'lan', 'realif': lan},
-                         {'ifname': 'eth6', 'name': 'WAN', 'type': 'wan', 'realif': wan},
-                         {'ifname': 'eth5', 'name': 'WAN2', 'type': 'wan', 'realif': wan2}]}
+                         {'ifname': 'eth4', 'name': 'WAN', 'type': 'wan', 'realif': wan},
+                         {'ifname': 'eth6', 'name': 'WAN2', 'type': 'wan', 'realif': wan2}]}
+
+
+def packaged_model():
+    """The gateway model chosen when the package was installed: 'lite' or 'fiber'."""
+    try:
+        with open(os.path.join(os.path.dirname(CONF), 'model')) as f:
+            return f.read().strip()
+    except FileNotFoundError:
+        return 'lite'
 
 
 def cmd_setup(a):
     live = {k: v for k, v in net.live().items() if k != 'lo'}
-    if not a.wan or not a.lan:
+    fiber = packaged_model() == 'fiber'
+    if not a.wan or not a.lan or (fiber and not a.wan2):
         log('Interfaces :')
         for k, v in live.items():
             log('  %-15s %s %s' % (k, v['mac'], ' '.join(v['v4'])))
@@ -111,6 +124,13 @@ def cmd_setup(a):
     except EOFError:
         sys.exit('Précisez --wan, --lan et --controller')
     wan2 = a.wan2 or ''
+    if fiber and not wan2:
+        try:
+            wan2 = input('Second WAN interface (Gateway Fiber): ').strip()
+        except EOFError:
+            pass
+        if not wan2:
+            sys.exit('The Gateway Fiber needs --wan2; "dpkg-reconfigure tuxgate" selects the Gateway Lite')
     if wan not in live or lan not in live or wan == lan or (wan2 and (wan2 not in live or wan2 in (wan, lan))):
         sys.exit('Interfaces invalides : %s / %s%s' % (wan, lan, ' / ' + wan2 if wan2 else ''))
     lay = layout(lan, wan, wan2)
@@ -157,7 +177,8 @@ lan_mac = %s
 url = %s
 dhcp_lease_file = %s
 dhcp_lease_format = dnsmasq
-''' % (lay['device'], 'device_display = %s\n' % lay['display'] if wan2 else '', json.dumps(ports), ip,
+''' % (lay['device'], 'device_display = %s\nfirmware = %s\n' % (lay['display'], FIBER_FIRMWARE) if wan2 else '',
+       json.dumps(ports), ip,
        live[lan]['mac'], url, cfg.path_in_state('dnsmasq.leases')))
     write(cfg.path_in_state('inform.env'), 'UNIFI_ADOPT_URL=%s\n' % url)
     systemctl('enable', *SERVICES)
@@ -335,7 +356,7 @@ def main():
     s = add('setup', cmd_setup, 'configure les interfaces et le contrôleur (simulation)')
     s.add_argument('--wan')
     s.add_argument('--lan')
-    s.add_argument('--wan2', help='second interface WAN : présente une passerelle à deux WAN (UCGF), voir le README')
+    s.add_argument('--wan2', help='second interface WAN : presents a gateway with two WANs (Gateway Fiber), see the README')
     s.add_argument('--controller', help='IP du contrôleur ou URL inform')
     s.add_argument('--always-allow', help='réseaux toujours autorisés vers cette machine')
     s.add_argument('-y', '--yes', action='store_true')

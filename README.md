@@ -19,6 +19,10 @@ The controller, if it has to run on this machine (about 750 MB, downloaded from 
 sudo tuxgate install-server
 ```
 
+The package asks which gateway to present: Gateway Lite (one WAN, the default) or Gateway Fiber (two WANs);
+`sudo dpkg-reconfigure tuxgate` changes the answer. A Cloud Gateway (such as the UCG Fiber) cannot be offered: it is
+its own controller and cannot be adopted. After a change of model, remove the gateway in UniFi and adopt it again.
+
 Then:
 
 ```bash
@@ -111,10 +115,10 @@ every WAN and sends the traffic through the first healthy one, by UniFi priority
 and `128.0.0.0/1`) that leave the system's routes untouched. A link goes down after 3 failed probes and comes back
 after 5 successful ones; these thresholds differ from UniFi's. The emulated Gateway Lite has a single WAN port, so
 a controller does not send a second WAN for it. `tuxgate setup --wan2 <interface>` presents instead the model of
-a UniFi Cloud Gateway Fiber (UCGF), named like the real one: WAN1 is `eth6`, WAN2 is `eth5` (`[general] wan` and
-`wan2`, and `[ports]` are written for you). This is experimental: whether a controller adopts that model and then
-sends both WANs has not been checked, because there is no test controller. The emulator's own start-up log warns
-that the WAN is not on `eth1`; that warning is expected here.
+a Gateway Fiber (UXG-Fiber): WAN1 is `eth4`, WAN2 is `eth6` (`[general] wan` and `wan2`, and `[ports]` are written for
+you). UniFi Network 11.1.65 adopts it; that it then sends both WANs has not been checked. Its LAN port `eth5` has no
+Linux interface, which `plan` reports. The emulator's own start-up log warns that the WAN is not on `eth1`; that
+warning is expected here.
 
 IPv6 prefix delegation is done by systemd-networkd, which must already manage the WAN interface with DHCPv6
 enabled (`DHCP=yes` or `ipv6`). When the controller asks the WAN for a prefix, tuxgate adds a drop-in next to the

@@ -1,0 +1,12 @@
+Template: tuxgate/gateway
+Type: select
+Choices-C: lite, fiber
+Choices: Gateway Lite (one WAN), Gateway Fiber (two WANs)
+Choices-fr.UTF-8: Gateway Lite (un WAN), Gateway Fiber (deux WAN)
+Default: lite
+Description: Gateway to present to the UniFi controller:
+ tuxgate shows this machine as a UniFi gateway. The Gateway Fiber needs two network interfaces for the WANs, on top
+ of the LAN. Changing the model later means removing the gateway in UniFi and adopting it again.
+Description-fr.UTF-8: Passerelle à présenter au contrôleur UniFi :
+ tuxgate présente cette machine comme une passerelle UniFi. La Gateway Fiber demande deux interfaces réseau pour les
+ WAN, en plus du LAN. Changer de modèle ensuite oblige à supprimer la passerelle dans UniFi et à l'adopter de nouveau.

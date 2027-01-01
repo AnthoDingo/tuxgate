@@ -118,11 +118,15 @@ mode `apply`, tuxgate envoie des ping par chaque WAN et fait passer le trafic pa
 l'ordre de priorité d'UniFi, au moyen de deux routes (`0.0.0.0/1` et `128.0.0.0/1`) qui laissent intactes celles
 du système. Un lien est déclaré hors service après 3 sondes en échec et rétabli après 5 réussies ; ces seuils
 diffèrent de ceux d'UniFi. La Gateway Lite émulée n'a qu'un port WAN : un contrôleur ne lui envoie pas de second
-WAN. `tuxgate setup --wan2 <interface>` présente à la place le modèle d'une UniFi Cloud Gateway Fiber (UCGF), nommé
-comme le vrai : le WAN1 est `eth6`, le WAN2 `eth5` (`[general] wan` et `wan2`, ainsi que `[ports]`, sont écrits pour
-vous). C'est expérimental : on n'a pas vérifié qu'un contrôleur adopte ce modèle puis envoie les deux WAN, faute de
-contrôleur de test. Le journal de démarrage de l'émulateur signale que le WAN n'est pas sur `eth1` ; cet
-avertissement est normal ici.
+WAN. `tuxgate setup --wan2 <interface>` présente à la place une Gateway Fiber (UXG-Fiber) : le WAN1 est `eth4`, le WAN2
+`eth6` (`[general] wan` et `wan2`, ainsi que `[ports]`, sont écrits pour vous). UniFi Network 11.1.65 l'adopte ; on n'a
+pas vérifié qu'il envoie ensuite les deux WAN. Son port LAN `eth5` n'a pas d'interface Linux, ce que `plan` signale.
+Le journal de démarrage de l'émulateur signale que le WAN n'est pas sur `eth1` ; cet avertissement est normal ici.
+
+À l'installation, le paquet demande quelle passerelle présenter : Gateway Lite (un WAN, par défaut) ou Gateway Fiber
+(deux WAN) ; `sudo dpkg-reconfigure tuxgate` change la réponse. Une Cloud Gateway (comme l'UCG Fiber) ne peut pas être
+proposée : elle est son propre contrôleur et ne s'adopte pas. Après un changement de modèle, supprimez la passerelle
+dans UniFi puis adoptez-la de nouveau.
 
 La délégation de préfixe IPv6 est assurée par systemd-networkd, qui doit déjà gérer l'interface WAN avec DHCPv6
 activé (`DHCP=yes` ou `ipv6`). Quand le contrôleur demande un préfixe au WAN, tuxgate ajoute un fichier

@@ -1302,7 +1302,7 @@ class UnicastRoutes(Base):
 
 
 class Setup(unittest.TestCase):
-    """"tuxgate setup": the files it writes, for one WAN (Gateway Lite) and for two (UCGF)."""
+    """"tuxgate setup": the files it writes, for one WAN (Gateway Lite) and for two (Gateway Fiber)."""
     LIVE_IFACES = {n: {'mac': '02:00:00:00:00:0%d' % i, 'v4': ['10.1.0.%d/24' % i], 'v6': []}
                    for i, n in enumerate(('lo', 'lan0', 'wan0', 'wan1'))}
 
@@ -1331,10 +1331,10 @@ class Setup(unittest.TestCase):
         lite = cli.layout('lan0', 'wan0')
         self.assertEqual((lite['wan'], lite['device'], lite['ports']), ('eth1', 'UXG', {'eth0': 'lan0', 'eth1': 'wan0'}))
         two = cli.layout('lan0', 'wan0', 'wan1')
-        self.assertEqual((two['wan'], two['wan2'], two['device']), ('eth6', 'eth5', 'UCGF'))
-        self.assertEqual(two['ports'], {'eth0': 'lan0', 'eth5': 'wan1', 'eth6': 'wan0'})
+        self.assertEqual((two['wan'], two['wan2'], two['device']), ('eth4', 'eth6', 'UXGA6AA'))
+        self.assertEqual(two['ports'], {'eth0': 'lan0', 'eth4': 'wan0', 'eth6': 'wan1'})
         self.assertEqual([(p['ifname'], p['type']) for p in two['emulated']],
-                         [('eth0', 'lan'), ('eth6', 'wan'), ('eth5', 'wan')])  # WAN1 comes first
+                         [('eth0', 'lan'), ('eth4', 'wan'), ('eth6', 'wan')])  # WAN1 comes first
 
     def test_one_wan_is_unchanged(self):
         cfg, emu = self.setup()
@@ -1346,12 +1346,22 @@ class Setup(unittest.TestCase):
 
     def test_two_wans(self):
         cfg, emu = self.setup(wan2='wan1')
-        self.assertEqual((cfg.wan, cfg.wan2, cfg.lan), ('eth6', 'eth5', 'eth0'))
-        self.assertEqual(cfg.ports, {'eth0': 'lan0', 'eth5': 'wan1', 'eth6': 'wan0'})
-        self.assertIn('device = UCGF\ndevice_display = UniFi Cloud Gateway Fiber\nports = ', emu)
+        self.assertEqual((cfg.wan, cfg.wan2, cfg.lan), ('eth4', 'eth6', 'eth0'))
+        self.assertEqual(cfg.ports, {'eth0': 'lan0', 'eth4': 'wan0', 'eth6': 'wan1'})
+        self.assertIn('device = UXGA6AA\ndevice_display = Gateway Fiber\nfirmware = 6.1.14.37529\nports = ', emu)
         ports = json.loads(re.search(r'^ports = (.*)$', emu, re.M).group(1))
         self.assertEqual([(p['ifname'], p['realif']) for p in ports],
-                         [('eth0', 'lan0'), ('eth6', 'wan0'), ('eth5', 'wan1')])
+                         [('eth0', 'lan0'), ('eth4', 'wan0'), ('eth6', 'wan1')])
+
+    def test_the_model_chosen_at_installation(self):
+        with open(os.path.join(os.path.dirname(self.conf), 'model'), 'w') as f:
+            f.write('fiber\n')
+        with mock.patch('builtins.input', return_value='wan1'):
+            cfg, emu = self.setup()
+        self.assertEqual(cfg.wan2, 'eth6')
+        self.assertIn('device = UXGA6AA', emu)
+        with mock.patch('builtins.input', side_effect=EOFError), self.assertRaises(SystemExit):
+            self.setup()
 
     def test_bad_second_wan(self):
         for wan2 in ('wan0', 'lan0', 'nothere'):

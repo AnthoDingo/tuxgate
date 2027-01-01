@@ -15,16 +15,16 @@ PYTHONPATH=/usr/lib/tuxgate exec /usr/bin/python3 -B -m tuxgate "$@"
 W
 cp README.md "$D/"
 { echo "tuxgate : licence MIT"; echo; echo "Fichiers emulator/ : https://github.com/amd989/unifi-gateway"; echo; cat vendor/emulator/LICENSE; } > "$D/copyright"
-cp packaging/postinst packaging/prerm packaging/postrm "$R/DEBIAN/"
+cp packaging/postinst packaging/prerm packaging/postrm packaging/config packaging/templates "$R/DEBIAN/"
 find "$R" -type d -exec chmod 755 {} +; find "$R" -type f -exec chmod 644 {} +
-chmod 755 "$R/usr/bin/tuxgate" "$R"/DEBIAN/p*
+chmod 755 "$R/usr/bin/tuxgate" "$R"/DEBIAN/p* "$R/DEBIAN/config"
 cat > "$R/DEBIAN/control" <<C
 Package: tuxgate
 Version: $V
 Architecture: all
 Maintainer: tuxgate <root@localhost>
 Installed-Size: $(du -sk "$R/usr" | cut -f1)
-Depends: python3 (>= 3.9), python3-psutil, python3-pycryptodome, nftables, iproute2, wireguard-tools, procps, dnsmasq-base, iputils-ping, conntrack, ca-certificates, systemd, suricata, suricata-update, miniupnpd-nftables, igmpproxy, avahi-daemon
+Depends: debconf (>= 0.5) | debconf-2.0, python3 (>= 3.9), python3-psutil, python3-pycryptodome, nftables, iproute2, wireguard-tools, procps, dnsmasq-base, iputils-ping, conntrack, ca-certificates, systemd, suricata, suricata-update, miniupnpd-nftables, igmpproxy, avahi-daemon
 Recommends: podman, slirp4netns, uidmap
 Section: net
 Priority: optional

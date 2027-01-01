@@ -484,6 +484,21 @@ class DistroResolver(unittest.TestCase):
                 self.assertEqual(bool(cli.resolver_conflict()), expected)
 
 
+class BridgeAddress(unittest.TestCase):
+    LINKS = [{'name': 'switch0', 'kind': 'switch', 'members': ['lan0']},
+             {'name': 'switch0.1', 'kind': 'vlan', 'parent': 'switch0'},
+             {'name': 'br0', 'kind': 'bridge', 'members': ['lan1', 'switch0.1']}]
+    LIVE = {'lan0': {'mac': '02:00:00:00:00:01'}, 'lan1': {'mac': '02:00:00:00:00:02'},
+            'switch0.1': {'mac': '02:00:00:00:00:01'}}
+
+    def test_a_bridge_on_a_switch_carries_the_address_of_the_switch(self):
+        self.assertEqual(net.bridge_macs(self.LINKS[2], self.LINKS, self.LIVE), ['02:00:00:00:00:01'])
+
+    def test_a_plain_bridge_carries_the_address_of_one_of_its_ports(self):
+        link = {'name': 'br1', 'kind': 'bridge', 'members': ['lan1', 'missing']}
+        self.assertEqual(net.bridge_macs(link, [link], self.LIVE), ['02:00:00:00:00:02'])
+
+
 class Rules(Base):
     def test_known_rules(self):
         nft = self.plan().nft

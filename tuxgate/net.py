@@ -294,6 +294,15 @@ def _sysctl(wanted, state):
     return failed
 
 
+def bridge_macs(link, links, now):
+    """MAC addresses a bridge may carry, the preferred one first. A bridge on top of a switch must carry the
+    switch's: the switch only passes up the frames sent to an address it knows."""
+    switches = {x['name'] for x in links if x['kind'] == 'switch'}
+    on_switch = {x['name'] for x in links if x['kind'] == 'vlan' and x['parent'] in switches}
+    members = [m for m in link['members'] if m in on_switch] or link['members']
+    return [now[m]['mac'] for m in members if m in now and now[m]['mac']]
+
+
 def reconcile(links, routes, state, log, policy=None, sysctl=None):
     """Bring the system to the wanted state. `state` (persistent dict): created, original, tables, addrs6, sysctl."""
     now = live()
@@ -325,15 +334,18 @@ def reconcile(links, routes, state, log, policy=None, sysctl=None):
         name = link['name']
         if name not in now:
             log('création de %s' % name)
+            # given at creation, or udev may replace the generated address after we set ours
+            macs = bridge_macs(link, links, live()) if link['kind'] in ('bridge', 'switch') else []
+            address = ['address', macs[0]] if macs else []
             if link['kind'] == 'vlan':
                 run(['ip', 'link', 'add', 'link', link['parent'], 'name', name, 'type', 'vlan', 'id', str(link['vid'])])
             elif link['kind'] == 'wireguard':
                 run(['ip', 'link', 'add', name, 'type', 'wireguard'])
             elif link['kind'] == 'switch':  # no default VLAN: a new port forwards nothing until set_vlans
-                run(['ip', 'link', 'add', name, 'type', 'bridge', 'stp_state', '0', 'forward_delay', '0',
+                run(['ip', 'link', 'add', name] + address + ['type', 'bridge', 'stp_state', '0', 'forward_delay', '0',
                      'vlan_filtering', '1', 'vlan_default_pvid', '0'])
             else:
-                run(['ip', 'link', 'add', name, 'type', 'bridge', 'stp_state', '0', 'forward_delay', '0'])
+                run(['ip', 'link', 'add', name] + address + ['type', 'bridge', 'stp_state', '0', 'forward_delay', '0'])
             if name not in created:
                 created.append(name)
         if link['kind'] == 'wireguard':
@@ -347,13 +359,15 @@ def reconcile(links, routes, state, log, policy=None, sysctl=None):
         if link['kind'] == 'switch' and name in now:  # before any port joins
             run(['ip', 'link', 'set', name, 'type', 'bridge', 'vlan_filtering', '1', 'vlan_default_pvid', '0'])
         if link['kind'] in ('bridge', 'switch'):
+            have_now = live()
+            macs = bridge_macs(link, links, have_now)
+            if macs and have_now.get(name, {}).get('mac') not in macs:
+                run(['ip', 'link', 'set', name, 'address', macs[0]])
             for m in link['members']:
                 cur = live()
                 if cur[m]['master'] != name:
                     if m not in created and m not in original:
                         original[m] = cur[m]['v4']
-                    if cur[m]['mac']:
-                        run(['ip', 'link', 'set', name, 'address', cur[m]['mac']])
                     run(['ip', 'link', 'set', m, 'master', name])
                 if cur[m]['v4']:  # les adresses passent au pont
                     run(['ip', '-4', 'addr', 'flush', 'dev', m, 'scope', 'global'])

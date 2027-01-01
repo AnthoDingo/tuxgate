@@ -14,7 +14,7 @@ import unittest
 from ipaddress import ip_network
 from unittest import mock
 
-from tuxgate import categories, cli, engine, firewall, geoip, ids, lan, net, pd, ports, presence, qos, switch, traffic, wan, wanif
+from tuxgate import categories, cli, engine, firewall, geoip, ids, lan, net, pd, ports, presence, qos, switch, traffic, wan, wanhealth, wanif
 from tuxgate import config as tg_config
 
 FIXTURE = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-10.6.111.json')
@@ -2143,6 +2143,98 @@ class WanInterfaces(unittest.TestCase):
         self.assertEqual(self.files(), ['50-tuxgate-wan-ens33.network'])
         wanif.remove(state, lambda message: None)
         self.assertEqual((self.files(), state['wanif']), ([], []))
+
+
+class SecondWanHealth(unittest.TestCase):
+    """The controller shows a WAN as online only when `uptime_stats` has an entry with an uptime for it."""
+    PORTS = [{'ifname': 'eth0', 'name': 'LAN', 'type': 'lan', 'realif': 'lan0'},
+             {'ifname': 'eth4', 'name': 'WAN', 'type': 'wan', 'realif': 'ens33'},
+             {'ifname': 'eth5', 'name': 'WAN2', 'type': 'wan', 'realif': 'ens38'}]
+
+    def payload(self, wan2_ip='192.168.1.133'):
+        monitor = {'target': '1.1.1.1', 'type': 'icmp', 'availability': 100.0, 'latency_average': 7}
+        return {'uptime_stats': {'WAN': {'uptime': 500, 'monitors': [monitor], 'alerting_monitors': [monitor]}},
+                'if_table': [{'name': 'eth4', 'ip': '10.0.0.5', 'gateways': ['10.0.0.1'], 'nameservers': ['9.9.9.9']},
+                             {'name': 'eth5', 'ip': wan2_ip}],
+                'network_table': [{'name': 'eth4'}, {'name': 'eth5'}]}
+
+    def add(self, payload, seen):
+        calls = []
+
+        def measure(dev, target):
+            calls.append((dev, target))
+            return seen
+        wanhealth.add(payload, self.PORTS, measure, lambda: 1234)
+        return calls
+
+    def test_a_second_wan_that_answers_is_online(self):
+        p = self.payload()
+        calls = self.add(p, {'latency': 6.8, 'loss': 0.0, 'gateway': '192.168.0.254'})
+        self.assertEqual(calls, [('ens38', '1.1.1.1')])  # the ping leaves through the interface of that WAN
+        wan2 = p['uptime_stats']['WAN2']
+        self.assertEqual((wan2['uptime'], wan2['availability'], wan2['latency_average']), (1234, 100.0, 7))
+        self.assertEqual(wan2['alerting_monitors'][0]['target'], '1.1.1.1')
+        self.assertEqual(p['uptime_stats']['WAN']['uptime'], 500)  # the first WAN is left as the emulator made it
+        self.assertEqual((p['if_table'][1]['gateways'], p['if_table'][1]['nameservers'], p['if_table'][1]['latency']),
+                         (['192.168.0.254'], ['9.9.9.9'], 7))
+        self.assertEqual(p['network_table'][1]['gateways'], ['192.168.0.254'])
+
+    def test_a_second_wan_that_does_not_answer_has_no_availability(self):
+        p = self.payload()
+        self.add(p, {'latency': 0.0, 'loss': 100.0, 'gateway': None})
+        wan2 = p['uptime_stats']['WAN2']
+        self.assertEqual((wan2['uptime'], wan2['availability'], wan2['latency_average']), (1234, 0, 0))
+        self.assertNotIn('gateways', p['if_table'][1])
+
+    def test_a_second_wan_without_an_address_is_not_measured(self):
+        p = self.payload(wan2_ip='')
+        self.assertEqual(self.add(p, {'latency': 5.0, 'loss': 0.0, 'gateway': None}), [])
+        self.assertEqual(p['uptime_stats']['WAN2']['uptime'], 0)
+
+    def test_nothing_changes_with_one_wan(self):
+        p = self.payload()
+        wanhealth.add(p, self.PORTS[:2], lambda *a: self.fail('measured'), lambda: 1)
+        self.assertEqual(list(p['uptime_stats']), ['WAN'])
+        p = {'if_table': []}  # a gateway that sends no uptime_stats (the classic USG models)
+        wanhealth.add(p, self.PORTS, lambda *a: self.fail('measured'), lambda: 1)
+        self.assertEqual(p, {'if_table': []})
+
+    def test_a_wan_is_measured_once_a_minute(self):
+        now, calls = [0.0], []
+        cache = wanhealth.Cache(lambda dev, target: calls.append(dev) or {'latency': 1.0}, lambda: now[0])
+        cache('ens38', 'x'), cache('ens38', 'x')
+        now[0] = wanhealth.EVERY - 1
+        cache('ens38', 'x')
+        self.assertEqual(calls, ['ens38'])
+        now[0] = wanhealth.EVERY
+        cache('ens38', 'x'), cache('ens33', 'x')
+        self.assertEqual(calls, ['ens38', 'ens38', 'ens33'])
+
+    def test_the_measure_reads_ping_and_the_route(self):
+        pinged, blocked = [], []
+
+        def fake(cmd, **kw):
+            if cmd[0] == 'ping':
+                self.assertEqual(cmd[-3:-1], ['-I', 'ens38'])
+                pinged.append(cmd[-1])
+                if cmd[-1] in blocked:
+                    return types.SimpleNamespace(stdout='2 packets transmitted, 0 received, 100% packet loss\n')
+                out = '2 packets transmitted, 2 received, 0% packet loss, time 1002ms\n' \
+                      'rtt min/avg/max/mdev = 6.782/6.874/6.967/0.092 ms\n'
+            else:
+                out = json.dumps([{'dst': 'default', 'gateway': '192.168.0.254', 'metric': 200}])
+            return types.SimpleNamespace(stdout=out)
+        with mock.patch.object(wanhealth.subprocess, 'run', side_effect=fake):
+            self.assertEqual(wanhealth.probe('ens38', 'host.example'),
+                             {'latency': 6.874, 'loss': 0.0, 'gateway': '192.168.0.254'})
+            self.assertEqual(pinged, ['host.example'])  # the gateway is not pinged when the target answers
+            blocked.append('host.example')  # a target that filters pings: the gateway shows the link works
+            self.assertEqual(wanhealth.probe('ens38', 'host.example')['latency'], 6.874)
+            self.assertEqual(pinged[1:], ['host.example', '192.168.0.254'])
+            blocked.append('192.168.0.254')  # nothing answers: the WAN is not reachable
+            self.assertEqual(wanhealth.probe('ens38', 'host.example')['latency'], 0.0)
+        with mock.patch.object(wanhealth.subprocess, 'run', side_effect=OSError('no ping')):
+            self.assertEqual(wanhealth.probe('ens38', '1.1.1.1')['latency'], 0.0)
 
 
 class Imports(unittest.TestCase):

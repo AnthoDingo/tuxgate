@@ -7,8 +7,9 @@ import time
 
 import unifi_protocol
 from collectors.linux import LinuxCollector
+from tools import uptime
 
-from . import ports, presence, traffic
+from . import ports, presence, traffic, wanhealth
 
 
 def main():
@@ -24,6 +25,7 @@ def main():
 
     LinuxCollector.update = update_with_traffic
     create, since = unifi_protocol.create_inform, int(time.time())
+    measure = wanhealth.Cache()
 
     def create_with_traffic(config, dc):
         payload = json.loads(create(config, dc))
@@ -31,6 +33,10 @@ def main():
             configured = json.loads(config.get('gateway', 'ports', fallback='[]'))
             ports.correct(payload, config.get('gateway', 'device', fallback=''),
                           {p['ifname']: p.get('realif') for p in configured})
+            try:  # a failed measurement must never stop the inform
+                wanhealth.add(payload, configured, measure, uptime)
+            except Exception as e:
+                print('wanhealth failed: %s' % e)
         counters = dc.data.get('client_traffic')
         if counters:
             traffic.enrich(payload, counters, since, int(time.time()), dc.data.get('client_networks', []))

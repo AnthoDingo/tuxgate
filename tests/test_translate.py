@@ -391,6 +391,31 @@ class SmartQueues(Base):
         self.assertEqual(state, {'qos': {}})
 
 
+class GatewayNames(Base):
+    """A record without an address names the gateway itself."""
+
+    def records(self, *records):
+        self.u['services']['dnsForwarder']['hostRecords'] = [
+            {'hostName': n, 'registerNonQualified': q, 'address': None} for n, q in records]
+        return self.plan()
+
+    def test_resolves_to_the_gateway_on_each_network(self):
+        plan = self.records(('unifi.', True), ('setup.ui.com', False), ('console.example.net', True))
+        conf = plan.dnsmasq
+        self.assertIn('\nlocalise-queries\n', conf)
+        for name in ('unifi', 'setup.ui.com', 'console.example.net', 'console'):
+            for dev in ('br0', 'br20', 'br30'):
+                self.assertIn('\ninterface-name=%s,%s\n' % (name, dev), conf)
+        self.assertNotIn('interface-name=setup,', conf)
+        self.assertFalse([w for w in plan.warnings if 'DNS record' in w])
+
+    def test_wildcard_or_bad_name_is_skipped(self):
+        plan = self.records(('*.example.net', False), ('a,br0\nserver=192.0.2.9', False))
+        self.assertNotIn('interface-name', plan.dnsmasq)
+        self.assertNotIn('192.0.2.9', plan.dnsmasq)
+        self.assertEqual(sum('DNS record skipped' in w for w in plan.warnings), 2)
+
+
 class Rules(Base):
     def test_known_rules(self):
         nft = self.plan().nft
@@ -1243,8 +1268,9 @@ class RecentController(unittest.TestCase):
         self.assertIn('table inet tuxgate', plan.nft)
         for known in ('IPsec', 'Teleport', 'firewall/mangle'):
             self.assertTrue(any(known in w for w in plan.warnings), known)
-        # host records without an address (the gateway itself) are skipped, the others kept
-        self.assertTrue(any('enregistrement DNS' in w for w in plan.warnings))
+        # host records without an address name the gateway itself
+        self.assertFalse([w for w in plan.warnings if 'DNS record' in w])
+        self.assertIn('interface-name=setup.ui.com,br0', plan.dnsmasq)
         self.assertIn('host-record=host1.lan,10.0.2.117', plan.dnsmasq)
 
     def test_wireguard(self):

@@ -51,7 +51,7 @@ def _custom_options(s, tag, label, body, warnings):
 def host(v):
     v = str(v)
     if not HOST.fullmatch(v) or '\n' in v:
-        raise ValueError('nom invalide : %r' % v[:60])
+        raise ValueError('invalid name: %r' % v[:60])
     return v
 
 
@@ -109,18 +109,31 @@ def render(udapi, ifmap, lease_file, warnings, ipv6=True):
             body += ['no-resolv'] + ['server=%s' % u for u in ups]
         if fwd.get('forwardBehavior') == 'allServers':
             body.append('all-servers')
+        own = []  # names of the gateway itself (no address)
         for r in fwd.get('hostRecords') or []:
             try:
-                addr, name = str(ipaddress.ip_address(r['address']['address'])), str(r['hostName'])
+                name = str(r['hostName'])
+                addr = None if r['address'] is None else str(ipaddress.ip_address(r['address']['address']))
                 if name.startswith('*.'):
+                    if addr is None:
+                        raise ValueError('wildcard %r without an address' % name[:60])
                     body.append('address=/%s/%s' % (host(name[2:]), addr))
+                    continue
+                names = [host(name[:-1] if name.endswith('.') else name)]
+                if r.get('registerNonQualified') and '.' in names[0]:
+                    names.append(names[0].split('.')[0])
+                if addr is None:
+                    own += names
                 else:
-                    names = [host(name)]
-                    if r.get('registerNonQualified') and '.' in name:
-                        names.append(name.split('.')[0])
                     body.append('host-record=%s,%s' % (','.join(names), addr))
             except (KeyError, TypeError, ValueError) as e:
-                warnings.append('enregistrement DNS ignoré : %s' % e)
+                warnings.append('DNS record skipped: %s' % e)
+        if own:
+            # as the UniFi gateway does: each client gets the gateway's address on its own network
+            body.append('localise-queries')
+            body += ['interface-name=%s,%s' % (n, d) for n in own for d in listen]
+            if not listen:
+                warnings.append('DNS: no listening network, the names of the gateway are not served')
     else:
         body.append('port=0')
 

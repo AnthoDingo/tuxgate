@@ -13,7 +13,7 @@ import unittest
 from ipaddress import ip_network
 from unittest import mock
 
-from tuxgate import cli, engine, firewall, geoip, ids, lan, net, pd, qos, switch, traffic, wan
+from tuxgate import cli, engine, firewall, geoip, ids, lan, net, pd, presence, qos, switch, traffic, wan
 from tuxgate import config as tg_config
 
 FIXTURE = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-10.6.111.json')
@@ -508,20 +508,44 @@ class ClientTraffic(Base):
     def test_counters_per_mac(self):
         def run(cmd, **kw):
             size = 500 if cmd[-1] == 'acct_rx' else 40
-            elems = [{'elem': {'val': ip, 'counter': {'bytes': size}}} for ip in ('192.168.1.5', '192.168.20.5')]
+            elems = [{'elem': {'val': ip, 'counter': {'bytes': size, 'packets': size // 10}}} for ip in ('192.168.1.5', '192.168.20.5')]
             return types.SimpleNamespace(returncode=0, stdout=json.dumps({'nftables': [{'set': {'elem': elems}}]}))
 
         data = {'host_table': [{'mac': 'aa', 'ip': '192.168.1.5'}, {'mac': 'bb', 'ip': '192.168.1.6'}],
                 'networks': [{'host_table': [{'mac': 'aa', 'ip': '192.168.20.5'}]}]}
         with mock.patch.object(net, 'run', run):
             traffic.collect(data)
-        self.assertEqual(data['client_traffic'], {'aa': {'rx': 1000, 'tx': 80}, 'bb': {'rx': 0, 'tx': 0}})
+        self.assertEqual(data['client_traffic']['aa'], {'rx': 1000, 'tx': 80, 'rx_packets': 100, 'tx_packets': 8})
+        self.assertEqual(data['client_traffic']['bb'], {'rx': 0, 'tx': 0, 'rx_packets': 0, 'tx_packets': 0})
+
+    def test_the_inform_carries_the_traffic_like_a_gateway(self):
+        payload = {'port_table': [{'mac_table': [{'mac': 'aa', 'ip': '192.168.1.5'}, {'mac': 'bb', 'ip': 'x'}]}]}
+        idle = {'rx': 0, 'tx': 0, 'rx_packets': 0, 'tx_packets': 0}
+        traffic.enrich(payload, {'aa': {'rx': 900, 'tx': 80, 'rx_packets': 9, 'tx_packets': 2}, 'bb': idle}, 10, 20)
+        client = payload['port_table'][0]['mac_table'][0]
+        self.assertEqual((client['rx_packets'], client['lastReachable'], client['age']), (9, 0, 10))
+        self.assertEqual([s['mac'] for s in payload['dpi_stats']], ['aa'])
+        entry = payload['dpi_stats'][0]['stats'][0]
+        self.assertEqual((entry['cat'], entry['app'], entry['rxBytes'], entry['txBytes']), (255, 65535, 900, 80))
 
     def test_no_counters_in_simulation(self):
         data = {'client_traffic': {}}
         with mock.patch.object(net, 'run', return_value=types.SimpleNamespace(returncode=1)):
             traffic.collect(data)
         self.assertNotIn('client_traffic', data)
+
+
+class ClientPresence(unittest.TestCase):
+    def test_a_host_that_no_longer_answers_is_dropped(self):
+        neigh = ('192.168.1.5 dev br0 lladdr 02:00:00:00:00:05 STALE\n'
+                 '192.168.1.6 dev br0  FAILED\n192.168.20.5 dev br20 lladdr 02:00:00:00:00:07 REACHABLE\n')
+        data = {'host_table': [{'ip': '192.168.1.5'}, {'ip': '192.168.1.6'}, {'ip': '192.168.1.7'}],
+                'networks': [{'host_table': [{'ip': '192.168.20.5'}]}]}
+        with mock.patch.object(presence, '_probe'), mock.patch.object(
+                net, 'run', return_value=types.SimpleNamespace(returncode=0, stdout=neigh)):
+            presence.keep_present(data)
+        self.assertEqual([h['ip'] for h in data['host_table']], ['192.168.1.5'])
+        self.assertEqual([h['ip'] for h in data['networks'][0]['host_table']], ['192.168.20.5'])
 
 
 class Rules(Base):

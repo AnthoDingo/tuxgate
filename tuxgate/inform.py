@@ -2,9 +2,13 @@
 
 Started by tuxgate-inform.service from the emulator's directory; the vendored files are not modified.
 """
+import json
+import time
+
+import unifi_protocol
 from collectors.linux import LinuxCollector
 
-from . import traffic
+from . import presence, traffic
 
 
 def main():
@@ -12,12 +16,23 @@ def main():
 
     def update_with_traffic(self):
         update(self)
-        try:
-            traffic.collect(self.data)
-        except Exception as e:  # statistics must never stop the inform loop
-            print('client traffic not collected: %s' % e)
+        for step in (presence.keep_present, traffic.collect):
+            try:
+                step(self.data)
+            except Exception as e:  # client details must never stop the inform loop
+                print('%s failed: %s' % (step.__name__, e))
 
     LinuxCollector.update = update_with_traffic
+    create, since = unifi_protocol.create_inform, int(time.time())
+
+    def create_with_traffic(config, dc):
+        data = create(config, dc)
+        counters = dc.data.get('client_traffic')
+        if not counters:
+            return data
+        return json.dumps(traffic.enrich(json.loads(data), counters, since, int(time.time())))
+
+    unifi_protocol.create_inform = create_with_traffic  # before unifi_gateway imports it by name
     import unifi_gateway
     unifi_gateway.main()
 

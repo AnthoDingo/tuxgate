@@ -30,7 +30,8 @@ def main():
         counters = dc.data.get('client_traffic')
         if not counters:
             return data
-        return json.dumps(traffic.enrich(json.loads(data), counters, since, int(time.time())))
+        return json.dumps(traffic.enrich(json.loads(data), counters, since, int(time.time()),
+                                         dc.data.get('client_networks', [])))
 
     unifi_protocol.create_inform = create_with_traffic  # before unifi_gateway imports it by name
     import unifi_gateway

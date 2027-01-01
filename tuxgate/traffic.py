@@ -3,6 +3,7 @@
 nftables counts the forwarded packets per local IPv4 address; the inform service turns that into counters per MAC.
 Applications are not identified: that takes Ubiquiti's DPI engine.
 """
+import ipaddress
 import json
 
 from . import net
@@ -35,9 +36,23 @@ def _counters(way):
     return out
 
 
+def _networks(addresses):
+    """-> [{'name', 'mac', 'address'}] of the local networks holding at least one of these addresses."""
+    res = net.run(['ip', '-j', '-4', 'addr', 'show'], check=False)
+    if res.returncode:
+        return []
+    clients, out = [ipaddress.ip_address(a) for a in addresses], []
+    for link in json.loads(res.stdout):
+        for addr in link.get('addr_info', []):
+            interface = ipaddress.ip_interface('%s/%s' % (addr['local'], addr['prefixlen']))
+            if any(c in interface.network for c in clients):
+                out.append({'name': link['ifname'], 'mac': link.get('address', ''), 'address': str(interface)})
+    return out
+
+
 def collect(data):
     """Set data['client_traffic'] = {MAC: {'rx', 'tx', 'rx_packets', 'tx_packets'}} (seen from the client) for the
-    hosts of the collector."""
+    hosts of the collector, and data['client_networks'] to the local networks they are on."""
     data.pop('client_traffic', None)
     received, sent = _counters('rx'), _counters('tx')
     if received is None or sent is None:
@@ -53,12 +68,14 @@ def collect(data):
             entry[way] += size
             entry[way + '_packets'] += packets
     data['client_traffic'] = traffic
+    data['client_networks'] = _networks({h['ip'] for h in hosts})
 
 
-def enrich(payload, traffic, since, now):
+def enrich(payload, traffic, since, now, networks=()):
     """Add to an inform what a UniFi gateway also sends about its clients: the fields of each entry of the client
-    table, and "dpi_stats", their traffic per application (all of it under the unknown one)."""
-    stats = []
+    table, "dpi_stats", their traffic per application (all of it under the unknown one), and the client table of each
+    LAN in "network_table": without it the controller sees switch clients only and computes no rate for them."""
+    stats, clients = [], []
     for port in payload.get('port_table', []):
         for client in port.get('mac_table', []):
             counters = traffic.get(client['mac'])
@@ -68,6 +85,7 @@ def enrich(payload, traffic, since, now):
             client.update(authorized=True, lastReachable=0, age=now - since, uptime=now - since,
                           rx_packets=counters['rx_packets'],
                           tx_packets=counters['tx_packets'])
+            clients.append(client)
             if not counters['rx'] and not counters['tx']:
                 continue
             usage = {'rxBytes': counters['rx'], 'rxPackets': counters['rx_packets'],
@@ -77,4 +95,11 @@ def enrich(payload, traffic, since, now):
                                          initialized=since, updated=now)]})
     if stats:
         payload['dpi_stats'] = stats
+    for network in networks:
+        subnet = ipaddress.ip_interface(network['address']).network
+        hosts = [dict(c, rx_bytes=traffic[c['mac']]['rx'], tx_bytes=traffic[c['mac']]['tx'])
+                 for c in clients if ipaddress.ip_address(c['ip']) in subnet]
+        if hosts:
+            payload.setdefault('network_table', []).append(dict(
+                network, addresses=[network['address']], up='true', l1up='true', host_table=hosts, stats={}))
     return payload

@@ -507,6 +507,11 @@ class ClientTraffic(Base):
 
     def test_counters_per_mac(self):
         def run(cmd, **kw):
+            if cmd[0] == 'ip':
+                link = {'ifname': 'br0', 'address': '02:00:00:00:00:01',
+                        'addr_info': [{'local': '192.168.1.1', 'prefixlen': 24}]}
+                wan = {'ifname': 'wan0', 'addr_info': [{'local': '203.0.113.2', 'prefixlen': 30}]}
+                return types.SimpleNamespace(returncode=0, stdout=json.dumps([link, wan]))
             size = 500 if cmd[-1] == 'acct_rx' else 40
             elems = [{'elem': {'val': ip, 'counter': {'bytes': size, 'packets': size // 10}}} for ip in ('192.168.1.5', '192.168.20.5')]
             return types.SimpleNamespace(returncode=0, stdout=json.dumps({'nftables': [{'set': {'elem': elems}}]}))
@@ -517,6 +522,8 @@ class ClientTraffic(Base):
             traffic.collect(data)
         self.assertEqual(data['client_traffic']['aa'], {'rx': 1000, 'tx': 80, 'rx_packets': 100, 'tx_packets': 8})
         self.assertEqual(data['client_traffic']['bb'], {'rx': 0, 'tx': 0, 'rx_packets': 0, 'tx_packets': 0})
+        self.assertEqual(data['client_networks'],
+                         [{'name': 'br0', 'mac': '02:00:00:00:00:01', 'address': '192.168.1.1/24'}])
 
     def test_the_inform_carries_the_traffic_like_a_gateway(self):
         payload = {'port_table': [{'mac_table': [{'mac': 'aa', 'ip': '192.168.1.5'}, {'mac': 'bb', 'ip': 'x'}]}]}
@@ -527,6 +534,17 @@ class ClientTraffic(Base):
         self.assertEqual([s['mac'] for s in payload['dpi_stats']], ['aa'])
         entry = payload['dpi_stats'][0]['stats'][0]
         self.assertEqual((entry['cat'], entry['app'], entry['rxBytes'], entry['txBytes']), (255, 65535, 900, 80))
+
+    def test_each_lan_declares_its_clients(self):
+        payload = {'network_table': [{'name': 'wan0'}],
+                   'port_table': [{'mac_table': [{'mac': 'aa', 'ip': '192.168.1.5'}]}]}
+        counters = {'aa': {'rx': 900, 'tx': 80, 'rx_packets': 9, 'tx_packets': 2}}
+        lans = [{'name': 'br0', 'mac': 'm', 'address': '192.168.1.1/24'},
+                {'name': 'br20', 'mac': 'm', 'address': '192.168.20.1/24'}]
+        traffic.enrich(payload, counters, 10, 20, lans)
+        self.assertEqual([n['name'] for n in payload['network_table']], ['wan0', 'br0'])
+        host = payload['network_table'][1]['host_table'][0]
+        self.assertEqual((host['mac'], host['rx_bytes'], host['tx_bytes']), ('aa', 900, 80))
 
     def test_no_counters_in_simulation(self):
         data = {'client_traffic': {}}

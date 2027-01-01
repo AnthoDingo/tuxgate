@@ -59,7 +59,7 @@ raison. Une sortie par le WAN, que le système assure déjà, est laissée telle
 de paquet `0x7e000000` à `0x7e00ffff` et les priorités `ip rule` 11000 à 11999.
 
 IPv6 sur les réseaux locaux : adresses statiques, et annonces de routeur (mode `ra-only`) émises par dnsmasq pour
-le /64 présent sur l'interface. Ce préfixe peut venir d'une délégation de préfixe obtenue par le système sur le
+le /64 présent sur l'interface, avec les serveurs DNS IPv6 du serveur DHCP. Ce préfixe peut venir d'une délégation de préfixe obtenue par le système sur le
 WAN : tuxgate l'annonce mais ne le demande pas, et ne retire jamais une adresse qu'il n'a pas ajoutée lui-même.
 Activer l'IPv6 active le routage IPv6 et met `accept_ra=2` sur le WAN, pour qu'il continue d'apprendre sa propre
 route ; `tuxgate restore` remet les valeurs précédentes. Si dnsmasq refuse les annonces, elles sont désactivées

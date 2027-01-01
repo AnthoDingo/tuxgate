@@ -59,7 +59,7 @@ Routing out of the WAN, which the system already does, is left alone. tuxgate us
 `0x7e000000` to `0x7e00ffff` and the `ip rule` priorities 11000 to 11999.
 
 IPv6 on local networks: static addresses, and router advertisements (`ra-only` mode) sent by dnsmasq for the /64
-present on the interface. That prefix may come from a prefix delegation obtained by the system on the WAN:
+present on the interface, together with the IPv6 DNS servers of the DHCP server. That prefix may come from a prefix delegation obtained by the system on the WAN:
 tuxgate advertises it but does not request it, and never removes an address it did not add itself. Turning IPv6
 on enables IPv6 forwarding and sets `accept_ra=2` on the WAN, so that it keeps learning its own route;
 `tuxgate restore` puts the previous values back. If dnsmasq rejects the advertisements they are disabled with a

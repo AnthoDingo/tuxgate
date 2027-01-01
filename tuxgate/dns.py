@@ -38,9 +38,21 @@ def _router_advertisement(s, label, ifmap, listen, body, warnings):
     for i in s.get('interfaces') or []:
         dev = ifmap(str(i['id']))
         listen.append(dev)
-        body.append('dhcp-range=::,constructor:%s,ra-only,64,%d' % (dev, max(120, int(s.get('leaseTime', 86400)))))
-    if s.get('dnsServers'):  # dnsmasq annonce son propre serveur DNS, sauf configuration contraire
-        warnings.append('DHCP %s : serveurs DNS IPv6 non annoncés, le routeur lui-même est annoncé' % label)
+        body.append('dhcp-range=set:%s,::,constructor:%s,ra-only,64,%d'
+                    % (dev, dev, max(120, int(s.get('leaseTime', 86400)))))
+    dns6 = []
+    for d in s.get('dnsServers') or []:
+        try:
+            ip = ipaddress.ip_address(str(d))
+        except ValueError:
+            ip = None
+        if ip is not None and ip.version == 6:
+            dns6.append('[%s]' % ip)
+        else:
+            warnings.append('DHCP %s: DNS server "%s" is not an IPv6 address, not advertised' % (label, str(d)[:40]))
+    if dns6:  # sent in the router advertisements (RDNSS); tagged by interface name
+        for i in s.get('interfaces') or []:
+            body.append('dhcp-option=tag:%s,option6:dns-server,%s' % (ifmap(str(i['id'])), ','.join(dns6)))
     if (s.get('routerAdvertisement') or {}).get('priority') not in (None, 'medium'):
         warnings.append('DHCP %s : priorité des annonces de routeur non appliquée' % label)
 

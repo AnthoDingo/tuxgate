@@ -496,10 +496,19 @@ class Ipv6(Base):
         plan = self.plan()
         conf = plan.dnsmasq
         self.assertIn('\nenable-ra\n', conf)
-        self.assertIn('\ndhcp-range=::,constructor:br20,ra-only,64,86400\n', conf)  # le /64 présent sur le pont
+        self.assertIn('\ndhcp-range=set:br20,::,constructor:br20,ra-only,64,86400\n', conf)  # le /64 présent sur le pont
         self.assertIn('\ninterface=br20\n', conf)
-        self.assertTrue(any('serveurs DNS IPv6 non annoncés' in w for w in plan.warnings))
+        self.assertIn('\ndhcp-option=tag:br20,option6:dns-server,[2001:4860:4860::8888]\n', conf)
         self.assertTrue(any('priorité des annonces' in w for w in plan.warnings))
+
+    def test_ipv6_dns_servers_are_validated(self):
+        self.ra_server()['dnsServers'] = ['2001:4860:4860::8888', '8.8.8.8', 'pas une adresse\nx']
+        plan = self.plan()
+        self.assertEqual(plan.dnsmasq.count('option6:dns-server'), 1)
+        self.assertIn(',[2001:4860:4860::8888]\n', plan.dnsmasq)
+        self.assertNotIn('8.8.8.8', plan.dnsmasq)
+        self.assertEqual(sum('is not an IPv6 address' in w for w in plan.warnings), 2)
+        self.assertNotIn('option6', plan.dnsmasq_no_ra)  # the fallback carries no IPv6 option
 
     def test_unverified_modes_advertise_nothing(self):
         for bad in ({'ipv6Modes': ['slaac']}, {'ipv6Modes': ['ra-only', 'dhcpv6']}, {'ipv6Modes': []},

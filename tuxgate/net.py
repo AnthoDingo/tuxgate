@@ -164,7 +164,30 @@ def wanted_routes(udapi, cfg, ifmap, warnings):
         metric = str(int(r.get('distance', 1)))
         kind = r.get('type')
         fam = ['-6'] if dest.version == 6 else []  # IPv6 routes start with "-6" (see reconcile)
-        if kind == 'gateway' and r.get('gateway'):
+        if r.get('table') not in (None, 254, 'main'):  # e.g. the default route of a WAN's own table
+            warnings.append('route %s: in table %s, not handled (left to the system)' % (dest, str(r['table'])[:12]))
+        elif kind == 'unicast':  # recent format: a list of nexthops, each a gateway and/or an interface
+            hops = r.get('nexthops') or []
+            if len(hops) != 1:
+                warnings.append('route %s: %d nexthops, only a single one is handled, route skipped' % (dest, len(hops)))
+                continue
+            try:
+                gw = ipaddress.ip_address(hops[0]['gateway']) if hops[0].get('gateway') else None
+                dev = ifmap(str(hops[0]['interface'])) if hops[0].get('interface') else None
+            except KeyError:
+                warnings.append('route %s: interface %s is not managed by tuxgate, route skipped'
+                                % (dest, str(hops[0].get('interface'))[:20]))
+                continue
+            if gw is None and dev is None:
+                warnings.append('route %s: nexthop without gateway or interface, route skipped' % dest)
+            elif gw is not None and gw.version != dest.version:
+                warnings.append('route %s: gateway %s is of the other IP family, route skipped' % (dest, gw))
+            elif gw is not None and gw.is_link_local and dev is None:
+                warnings.append('route %s: link-local gateway without interface, route skipped' % dest)
+            else:
+                out.append(fam + [str(dest)] + (['via', str(gw)] if gw else []) + (['dev', dev] if dev else [])
+                           + ['metric', metric])
+        elif kind == 'gateway' and r.get('gateway'):
             gw = ipaddress.ip_address(r['gateway'])
             if gw.version != dest.version:
                 warnings.append('route %s: gateway %s is of the other IP family, route skipped' % (dest, gw))

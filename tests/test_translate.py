@@ -912,6 +912,42 @@ class DhcpOptions(Base):
         self.assertTrue(any('conflict checking' in w for w in plan.warnings))
 
 
+class UnicastRoutes(Base):
+    """Static routes in the recent format (type unicast, nexthops). Shapes taken from a real UniFi gateway."""
+
+    def routes(self, *routes):
+        self.u['routes/static'] = [{'enabled': True, 'type': 'unicast', 'distance': 1, **r} for r in routes]
+        plan = self.plan()
+        return plan.routes, plan.warnings
+
+    def test_real_gateway_shapes(self):
+        routes, warnings = self.routes(
+            {'destination': '10.9.0.0/24', 'distance': 30, 'nexthops': [{'gateway': '192.168.1.60'}]},
+            {'destination': 'fd00:9::/64', 'distance': 10, 'nexthops': [{'gateway': 'fd00:20::99', 'interface': 'br20'}]},
+            {'destination': '10.8.0.0/24', 'nexthops': [{'interface': 'br20'}]})
+        self.assertIn(['10.9.0.0/24', 'via', '192.168.1.60', 'metric', '30'], routes)
+        self.assertIn(['-6', 'fd00:9::/64', 'via', 'fd00:20::99', 'dev', 'br20', 'metric', '10'], routes)
+        self.assertIn(['10.8.0.0/24', 'dev', 'br20', 'metric', '1'], routes)
+
+    def test_what_is_not_handled_is_skipped_with_a_warning_and_never_refuses_the_config(self):
+        routes, warnings = self.routes(
+            {'destination': '0.0.0.0/0', 'table': 202, 'nexthops': [{'gateway': '192.0.2.1'}]},  # a WAN's own table
+            {'destination': '10.7.0.0/24', 'nexthops': [{'interface': 'vti64'}]},  # a tunnel tuxgate does not manage
+            {'destination': '10.6.0.0/24', 'nexthops': [{'gateway': '192.0.2.1'}, {'gateway': '192.0.2.2'}]},
+            {'destination': '10.5.0.0/24', 'nexthops': []},
+            {'destination': '10.4.0.0/24', 'nexthops': [{}]},
+            {'destination': '10.3.0.0/24', 'nexthops': [{'gateway': 'fd00::1'}]},  # other family
+            {'destination': 'fd00:3::/64', 'nexthops': [{'gateway': 'fe80::1'}]})  # link-local without interface
+        self.assertEqual(routes, [])
+        for text in ('table 202', 'vti64', '2 nexthops', '0 nexthops', 'without gateway or interface',
+                     'other IP family', 'link-local gateway without interface'):
+            self.assertTrue(any(text in w for w in warnings), text)
+
+    def test_a_route_in_the_main_table_is_kept(self):
+        routes, _ = self.routes({'destination': '10.2.0.0/24', 'table': 254, 'nexthops': [{'gateway': '192.168.1.60'}]})
+        self.assertEqual(routes, [['10.2.0.0/24', 'via', '192.168.1.60', 'metric', '1']])
+
+
 class Injection(Base):
     """Les textes viennent du réseau et finissent dans des fichiers lus par root."""
 

@@ -58,6 +58,12 @@ intraduisible, ou qui vise un tunnel désactivé ou non géré, fait refuser tou
 raison. Une sortie par le WAN, que le système assure déjà, est laissée telle quelle. tuxgate utilise les marques
 de paquet `0x7e000000` à `0x7e00ffff` et les priorités `ip rule` 11000 à 11999.
 
+Ports de switch : quand UniFi décrit un switch (`switch0`), il devient un pont Linux avec filtrage VLAN. Chaque port
+reçoit son VLAN natif (non étiqueté) et ses VLAN étiquetés : les ports access et trunk se comportent comme réglés dans
+UniFi. Déclarez chaque port dans `[ports]` (`eth2 = enp3s0`) ; un port non déclaré est ignoré avec un avertissement.
+Un réglage de switch inconnu de tuxgate, un switch sans VLAN ou un port de switch qui est aussi le WAN font refuser
+toute la configuration. La Gateway Lite émulée n'a qu'un port LAN : le contrôleur ne lui envoie pas encore de switch.
+
 IPv6 sur les réseaux locaux : adresses statiques, et annonces de routeur (mode `ra-only`) émises par dnsmasq pour
 le /64 présent sur l'interface, avec les serveurs DNS IPv6 du serveur DHCP. Ce préfixe peut venir d'une délégation de préfixe (voir plus bas). tuxgate ne retire
 jamais une adresse qu'il n'a pas ajoutée lui-même.

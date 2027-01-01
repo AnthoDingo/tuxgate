@@ -9,7 +9,7 @@ import unittest
 from ipaddress import ip_network
 from unittest import mock
 
-from tuxgate import engine, firewall, net, pd, wan
+from tuxgate import engine, firewall, net, pd, switch, wan
 
 FIXTURE = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-10.6.111.json')
 LIVE = net.live  # la vraie fonction : Base.setUp la remplace pendant les tests
@@ -62,6 +62,72 @@ class Network(Base):
 
     def test_wan_never_touched(self):
         self.assertNotIn('wan0', [x['name'] for x in self.plan().links])
+
+
+class Switch(Base):
+    """The shape a real UniFi Cloud Gateway Fiber sends for its switch ports."""
+
+    PORTS = {'eth0': 'lan0', 'eth1': 'wan0', 'eth2': 'lan2'}
+
+    def switch(self, *ports, **settings):
+        self.u['interfaces'] = [i for i in self.u['interfaces']
+                                if i['identification']['id'] not in ('eth0', 'eth0.20', 'eth0.30', 'br0')]
+        self.u['interfaces'] += [
+            {'identification': {'id': 'br0', 'type': 'bridge'}, 'bridge': {'interfaces': [{'id': 'switch0.1'}]},
+             'addresses': [{'type': 'static', 'cidr': '192.168.1.1/24', 'version': 'v4'}]},
+            *[{'identification': {'id': 'switch0.%d' % v, 'type': 'vlan'},
+               'vlan': {'id': v, 'interface': {'id': 'switch0'}}} for v in (1, 20, 30)],
+            {'identification': {'id': 'switch0', 'type': 'switch'},
+             'switch': dict({'vlanEnabled': True, 'ports': list(ports)}, **settings)}]
+        for v in (20, 30):
+            br = next(i for i in self.u['interfaces'] if i['identification']['id'] == 'br%d' % v)
+            br['bridge']['interfaces'] = [{'id': 'switch0.%d' % v}]
+
+    @staticmethod
+    def port(name, pvid=1, vid=(), **kw):
+        return dict({'enabled': True, 'interface': {'id': name}, 'pvid': pvid, 'vid': list(vid)}, **kw)
+
+    def test_trunk_and_access(self):
+        self.switch(self.port('eth0', 1, [20, 30]), self.port('eth2', 20))
+        plan = self.plan(ports=self.PORTS)
+        links = {x['name']: x for x in plan.links}
+        self.assertEqual(plan.links[0]['name'], 'switch0')  # before the VLAN interfaces built on it
+        self.assertEqual(links['switch0']['vlans'], {'lan0': {1: True, 20: False, 30: False}, 'lan2': {20: True}})
+        self.assertEqual(links['switch0']['self'], [1, 20, 30])
+        self.assertEqual(links['switch0.20']['parent'], 'switch0')
+        self.assertEqual(links['br20']['members'], ['switch0.20'])
+        self.assertIn('lan2 (20 untagged)', plan.describe())
+
+    def test_disabled_and_unmapped_ports_get_nothing(self):
+        self.switch(self.port('eth0'), self.port('eth2', enabled=False), self.port('eth3'))
+        plan = self.plan(ports=self.PORTS)
+        self.assertEqual(plan.links[0]['members'], ['lan0'])
+        self.assertTrue(any('port eth3 has no interface' in w for w in plan.warnings))
+
+    def test_doubt_refuses_the_configuration(self):
+        bad = [([self.port('eth0', isolated=True)], {}), ([self.port('eth0', 5000)], {}),
+               ([self.port('eth0', vid=['20'])], {}), ([self.port('eth0'), self.port('eth0', 20)], {}),
+               ([self.port('eth0')], {'vlanEnabled': False}), ([self.port('eth0')], {'mirror': 'eth2'}),
+               ([self.port('eth1')], {})]  # the WAN
+        for ports, settings in bad:
+            with self.subTest(ports=ports, settings=settings):
+                self.setUp()
+                self.switch(*ports, **settings)
+                with self.assertRaises(engine.ERRORS):
+                    self.plan(ports=self.PORTS)
+
+    def test_vlans_are_removed_before_being_added(self):
+        calls = []
+
+        def run(cmd):
+            calls.append(' '.join(cmd))
+            have = [{'ifname': cmd[-1], 'vlans': [{'vlan': 1, 'flags': ['PVID', 'Egress Untagged']}, {'vlan': 99}]}]
+            return types.SimpleNamespace(stdout=json.dumps(have) if cmd[1] == '-j' else '')
+
+        switch.set_vlans(run, {'name': 'switch0', 'members': ['lan0'], 'vlans': {'lan0': {1: False}}, 'self': [99]})
+        self.assertEqual([c for c in calls if ' -j ' not in c], [
+            'bridge vlan del dev lan0 vid 1', 'bridge vlan del dev lan0 vid 99', 'bridge vlan add dev lan0 vid 1',
+            'bridge vlan del dev switch0 vid 1 self'])
 
 
 class Rules(Base):

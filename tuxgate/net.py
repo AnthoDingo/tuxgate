@@ -7,7 +7,7 @@ import ipaddress
 import json
 import subprocess
 
-from . import pbr, vpn, wan
+from . import pbr, switch, vpn, wan
 from .config import IFNAME
 
 ROUTE_PROTO = '99'
@@ -30,12 +30,13 @@ class IfMap:
     def __init__(self, ports, interfaces):
         self.names = dict(ports)
         self.names['lo'] = 'lo'
-        for i in interfaces:
+        # switches first: VLAN interfaces are named after them
+        for i in sorted(interfaces, key=lambda i: (i.get('identification') or {}).get('type') != 'switch'):
             ident = i.get('identification') or {}
             uid, kind = str(ident.get('id')), ident.get('type')
             if uid in self.names:
                 continue
-            if kind == 'bridge':
+            if kind in ('bridge', 'switch'):
                 self.names[uid] = uid
             elif kind == 'vlan':
                 v = i.get('vlan') or {}
@@ -61,6 +62,24 @@ def wanted(udapi, cfg, warnings):
         ifmap.names.setdefault(name, name)
     vlans, bridges, seen = [], [], set()
     wans = wan.uids(udapi, cfg)
+    switches = {}
+    disabled = {str((i.get('identification') or {}).get('id')) for i in interfaces
+                if not (i.get('status') or {}).get('enabled', True)}
+    for i in interfaces:
+        ident = i.get('identification') or {}
+        uid = str(ident.get('id'))
+        if ident.get('type') != 'switch' or uid in disabled:
+            continue
+        link = switches[uid] = {'name': ifmap(uid), 'kind': 'switch', 'members': [], 'vlans': {}, 'self': [],
+                                'addrs': []}
+        for port, tags in switch.ports(i, uid):
+            if port in disabled:
+                continue
+            if port not in cfg.ports:
+                warnings.append('%s: port %s has no interface in [ports], ignored' % (uid, port))
+                continue
+            link['members'].append(cfg.ports[port])
+            link['vlans'][cfg.ports[port]] = tags
     for i in interfaces:
         ident = i.get('identification') or {}
         uid, kind = str(ident.get('id')), ident.get('type')
@@ -84,7 +103,7 @@ def wanted(udapi, cfg, warnings):
             if v4 or kind != 'ethernet':
                 warnings.append('%s : réglages WAN non appliqués, le WAN reste géré par le système' % uid)
             continue
-        if kind == 'loopback' or not enabled:
+        if kind in ('loopback', 'switch') or not enabled:
             continue
         if kind == 'ethernet':
             if uid not in cfg.ports:
@@ -95,8 +114,10 @@ def wanted(udapi, cfg, warnings):
             parent = str(i['vlan']['interface']['id'])
             if not 1 <= vid <= 4094:
                 raise NetError('VLAN invalide : %s' % vid)
-            if parent not in cfg.ports:
-                warnings.append('%s : port parent %s absent, ignoré' % (uid, parent))
+            if parent in switches:
+                switches[parent]['self'].append(vid)
+            elif parent not in cfg.ports:
+                warnings.append('%s: parent interface %s is missing, ignored' % (uid, parent))
                 continue
             vlans.append({'name': ifmap(uid), 'kind': 'vlan', 'parent': ifmap(parent), 'vid': vid, 'addrs': v4,
                           'addrs6': v6})
@@ -110,12 +131,28 @@ def wanted(udapi, cfg, warnings):
             bridges.append({'name': ifmap(uid), 'kind': 'bridge', 'members': members, 'addrs': v4, 'addrs6': v6})
         else:
             warnings.append('%s : type d\'interface « %s » non géré' % (uid, kind))
-    links = vlans + bridges + vpn.wanted(udapi, warnings)
+    _check_switch_ports(switches, vlans, bridges, {cfg.ports.get(u.split('.')[0]) for u in wans | {cfg.wan}})
+    links = list(switches.values()) + vlans + bridges + vpn.wanted(udapi, warnings)
     for link in links:
         if link['name'] in seen or link['name'] in cfg.ports.values():
             raise NetError('nom d\'interface en double : %s' % link['name'])
         seen.add(link['name'])
     return ifmap, links
+
+
+def _check_switch_ports(switches, vlans, bridges, wan_devs):
+    """A switch port belongs to its switch only: never the WAN, nor also a bridge member or a VLAN parent."""
+    used = [x['parent'] for x in vlans] + [m for x in bridges for m in x['members']]
+    ports = [m for x in switches.values() for m in x['members']]
+    for m in ports:
+        if m in wan_devs:
+            raise NetError('%s: the WAN port cannot be a switch port' % m)
+        if m in used or ports.count(m) > 1:
+            raise NetError('%s: switch port also used elsewhere' % m)
+    members = [m for x in bridges for m in x['members']]
+    for x in switches.values():
+        if x['name'] in members:
+            raise NetError('%s: a switch cannot be a member of a bridge' % x['name'])
 
 
 def wanted_routes(udapi, cfg, ifmap, warnings):
@@ -242,14 +279,17 @@ def reconcile(links, routes, state, log, policy=None, sysctl=None):
     names = [x['name'] for x in links]
     failed = []
 
-    for link in links:  # refuser avant de toucher à quoi que ce soit
-        if link['name'] in now and link['name'] not in created and now[link['name']]['kind'] != link['kind']:
-            raise NetError('%s existe déjà et n\'est pas de type %s' % (link['name'], link['kind']))
-        needed = {'vlan': lambda: [link['parent']],
-                  'bridge': lambda: [m for m in link['members'] if m not in names]}.get(link['kind'], list)()
+    for link in links:  # refuse before touching anything
+        name, kind = link['name'], 'bridge' if link['kind'] == 'switch' else link['kind']
+        if name in now and name not in created and now[name]['kind'] != kind:
+            raise NetError('%s already exists and is not a %s' % (name, kind))
+        if link['kind'] == 'switch' and name in now and name not in created:
+            raise NetError('%s already exists and was not created by tuxgate' % name)
+        needed = {'vlan': lambda: [link['parent']], 'switch': lambda: link['members'],
+                  'bridge': lambda: link['members']}.get(link['kind'], list)()
         for dev in needed:
-            if dev not in now:
-                raise NetError('interface physique absente : %s' % dev)
+            if dev not in now and dev not in names:
+                raise NetError('missing physical interface: %s' % dev)
 
     for name in [n for n in created if n not in names]:
         if name in now:
@@ -266,6 +306,9 @@ def reconcile(links, routes, state, log, policy=None, sysctl=None):
                 run(['ip', 'link', 'add', 'link', link['parent'], 'name', name, 'type', 'vlan', 'id', str(link['vid'])])
             elif link['kind'] == 'wireguard':
                 run(['ip', 'link', 'add', name, 'type', 'wireguard'])
+            elif link['kind'] == 'switch':  # no default VLAN: a new port forwards nothing until set_vlans
+                run(['ip', 'link', 'add', name, 'type', 'bridge', 'stp_state', '0', 'forward_delay', '0',
+                     'vlan_filtering', '1', 'vlan_default_pvid', '0'])
             else:
                 run(['ip', 'link', 'add', name, 'type', 'bridge', 'stp_state', '0', 'forward_delay', '0'])
             if name not in created:
@@ -278,7 +321,9 @@ def reconcile(links, routes, state, log, policy=None, sysctl=None):
                 if not link['client']:
                     raise NetError(msg)
                 failed.append(msg)  # a client whose server does not resolve must not block everything
-        if link['kind'] == 'bridge':
+        if link['kind'] == 'switch' and name in now:  # before any port joins
+            run(['ip', 'link', 'set', name, 'type', 'bridge', 'vlan_filtering', '1', 'vlan_default_pvid', '0'])
+        if link['kind'] in ('bridge', 'switch'):
             for m in link['members']:
                 cur = live()
                 if cur[m]['master'] != name:
@@ -293,6 +338,8 @@ def reconcile(links, routes, state, log, policy=None, sysctl=None):
             for m, e in live().items():
                 if e['master'] == name and m not in link['members'] and (m in created or m in original):
                     run(['ip', 'link', 'set', m, 'nomaster'])
+        if link['kind'] == 'switch':
+            switch.set_vlans(run, link)
         run(['ip', 'link', 'set', name, 'up'])
         have = live()[name]['v4']
         for a in [a for a in have if a not in link['addrs']]:

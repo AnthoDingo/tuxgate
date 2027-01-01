@@ -131,6 +131,11 @@ class Plan:
         for x in self.links:
             if x['kind'] == 'vlan':
                 what = 'VLAN %d sur %s' % (x['vid'], x['parent'])
+            elif x['kind'] == 'switch':
+                what = 'switch: ' + ('; '.join(
+                    '%s (%s)' % (m, ', '.join('%d%s' % (v, ' untagged' if native else '')
+                                              for v, native in sorted(x['vlans'][m].items())))
+                    for m in x['members']) or 'no port')
             elif x['kind'] == 'wireguard':  # never the key: only the role, the port and the number of peers
                 what = 'WireGuard %s, %d peer(s)' % (('client' if x['client'] else 'server port %d' % x['port']),
                                                      x['peers'])

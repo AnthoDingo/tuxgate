@@ -58,6 +58,12 @@ that targets a disabled or unmanaged tunnel, causes the whole configuration to b
 Routing out of the WAN, which the system already does, is left alone. tuxgate uses the packet marks
 `0x7e000000` to `0x7e00ffff` and the `ip rule` priorities 11000 to 11999.
 
+Switch ports: when UniFi describes a switch (`switch0`), it becomes a VLAN-aware Linux bridge. Each port gets its
+native VLAN (untagged) and its tagged VLANs, so access and trunk ports behave as set in UniFi. Map every port in
+`[ports]` (`eth2 = enp3s0`); an unmapped port is ignored with a warning. A switch setting that tuxgate does not know,
+a switch without VLANs, or a switch port that is also the WAN rejects the whole configuration. The emulated Gateway
+Lite has a single LAN port, so a controller does not send a switch for it yet.
+
 IPv6 on local networks: static addresses, and router advertisements (`ra-only` mode) sent by dnsmasq for the /64
 present on the interface, together with the IPv6 DNS servers of the DHCP server. That prefix may come from a prefix delegation (see below). tuxgate never removes an address it did not add
 itself. Turning IPv6

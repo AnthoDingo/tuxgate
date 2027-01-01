@@ -11,11 +11,11 @@ import tempfile
 import time
 import urllib.parse
 
-from . import dns, firewall, geoip, ids, lan, net, pbr, pd, vpn, wan
+from . import dns, firewall, geoip, ids, lan, net, pbr, pd, qos, vpn, wan
 
 KNOWN = {'interfaces', 'services', 'system', 'unifi', 'version', 'versionFormat', 'versionDetail', 'firewall/nat',
          'firewall/sets', 'firewall/filter', 'firewall/settings', 'routes/static', 'services/radius-profiles',
-         'firewall/pbr', 'routes/tables', 'sla/monitors', 'sla/policies'} \
+         'firewall/pbr', 'routes/tables', 'qos', 'sla/monitors', 'sla/policies'} \
     | vpn.HANDLED
 # Services sans équivalent ici : signalés seulement s'ils sont activés dans UniFi
 UNMANAGED = {'arpInspection': 'inspection ARP'}
@@ -56,6 +56,7 @@ class Plan:
         self.pd = pd.wanted(udapi, cfg, self.ifmap, self.warnings)
         self.ids = ids.wanted(udapi, self.ifmap, self.links, self.warnings)
         self.lan = lan.wanted(udapi, self.ifmap, self.links, cfg.ports.values(), cfg.path_in_state(''), self.warnings)
+        self.qos = qos.wanted(udapi, self.ifmap, self.warnings)
         live = net.live()
         for link in self.links:  # adresses futures des réseaux locaux
             entry = live.setdefault(link['name'], {'v6': []})
@@ -153,6 +154,9 @@ class Plan:
         on = [label for key, label in (('upnp', 'UPnP'), ('igmp', 'IGMP proxy'), ('mdns', 'mDNS relay')) if self.lan[key]]
         if on:
             out.append('Services: ' + ', '.join(on))
+        if self.qos:
+            out.append('Smart Queues: ' + ', '.join('%s (down %s, up %s kbit/s)' % (d, r[0] or '-', r[1] or '-')
+                                                   for d, r in sorted(self.qos.items())))
         if self.wans:
             out.append('WAN failover, by priority: ' + ', '.join(w['dev'] for w in self.wans))
         out.append('Pare-feu : %d règles nftables' % self.nft.count(' counter '))
@@ -213,6 +217,8 @@ class Engine:
             failed += pd.apply(plan.pd, state, self.log)
             failed += ids.apply(plan.ids, self.f('suricata.env'), self.log, write)
             failed += lan.apply(plan.lan, self.cfg.state_dir, self.log, write)
+            failed += qos.apply(plan.qos, state, self.log)
+            write(self.f('qos.json'), json.dumps(plan.qos))
         finally:
             write(self.f('state.json'), json.dumps(state))
         write(self.f('dnsmasq.conf'), plan.dnsmasq or 'port=0\n')
@@ -289,12 +295,13 @@ class Engine:
         net.run(shlex.split(self.cfg.dnsmasq_reload), check=False)
         net.teardown(state, self.log)  # also removes the failover routes
         pd.remove(state, self.log)
+        qos.apply({}, state, self.log)
         ids.apply(None, self.f('suricata.env'), self.log, write)
         lan.apply(None, self.cfg.state_dir, self.log, write)
         self.monitor = wan.Monitor(self.log)
         net.run(['nft', 'delete', 'table', 'inet', firewall.TABLE], check=False)
         write(self.f('state.json'), json.dumps(state))
-        for n in ('dynamic.json', 'wans.json', 'last-good.json', 'last-good.nft'):
+        for n in ('dynamic.json', 'wans.json', 'qos.json', 'last-good.json', 'last-good.nft'):
             try:
                 os.unlink(self.f(n))
             except FileNotFoundError:
@@ -310,6 +317,18 @@ class Engine:
         if script != self._last_refresh:
             net.run(['nft', '-f', '-'], stdin=script)
             self._last_refresh = script
+
+    def reshape(self):
+        """Put the queues back on a WAN that was recreated (reconnection)."""
+        wanted = read_json(self.f('qos.json'), {})
+        if not wanted:
+            return
+        state = read_json(self.f('state.json'), {})
+        before = json.dumps(state.get('qos'))
+        for failure in qos.apply(wanted, state, self.log):
+            self.log(failure)
+        if json.dumps(state.get('qos')) != before:
+            write(self.f('state.json'), json.dumps(state))
 
     def tick(self, first=False):
         """Un passage du service : applique ou simule si le contrôleur a envoyé du nouveau."""
@@ -340,3 +359,4 @@ class Engine:
         else:
             self.refresh()
         self.monitor.run(read_json(self.f('wans.json'), []))
+        self.reshape()

@@ -13,7 +13,7 @@ import unittest
 from ipaddress import ip_network
 from unittest import mock
 
-from tuxgate import engine, firewall, geoip, ids, lan, net, pd, switch, wan
+from tuxgate import engine, firewall, geoip, ids, lan, net, pd, qos, switch, wan
 
 FIXTURE = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-10.6.111.json')
 RECENT = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-recent.json')
@@ -347,6 +347,48 @@ class LanServices(Base):
             self.assertEqual([c for c in calls if c.startswith('restart')], ['restart tuxgate-upnp.service'])
             lan.apply(None, tmp.name, lambda m: None, engine.write)
         self.assertEqual(os.listdir(tmp.name), [])
+
+
+class SmartQueues(Base):
+    """The shape a real UniFi gateway sends for Smart Queues (rates in kbit/s)."""
+
+    def qos(self, *links, enabled=True):
+        self.u['qos'] = {'global': {'enabled': enabled, 'connectivity': list(links)}, 'fw': {'queues': []}}
+        return self.plan()
+
+    def test_rates_per_wan(self):
+        plan = self.qos({'interfaceID': 'eth0'}, {'interfaceID': 'eth1', 'downloadSpeed': 800000, 'uploadSpeed': 500000})
+        self.assertEqual(plan.qos, {'wan0': [800000, 500000]})
+        self.assertIn('wan0 (down 800000, up 500000 kbit/s)', plan.describe())
+        self.assertFalse([w for w in plan.warnings if 'qos' in w.lower()])
+        self.assertEqual(self.qos({'interfaceID': 'eth1', 'downloadSpeed': 1000}, enabled=False).qos, {})
+
+    def test_doubt_applies_nothing(self):
+        for link in ({'interfaceID': 'eth1', 'downloadSpeed': '1; reboot'}, {'interfaceID': 'eth1', 'uploadSpeed': 0},
+                     {'interfaceID': 'eth1', 'uploadSpeed': 1000, 'ceiling': 1}):
+            with self.subTest(**link):
+                plan = self.qos(link)
+                self.assertEqual(plan.qos, {})
+                self.assertTrue(any('Smart Queues' in w for w in plan.warnings))
+
+    def test_queues_follow_the_settings(self):
+        calls, shown = [], {'text': ''}
+
+        def run(cmd, check=True, stdin=None):
+            calls.append(' '.join(cmd))
+            return types.SimpleNamespace(returncode=0, stdout=shown['text'], stderr='')
+
+        state = {}
+        with mock.patch.object(net, 'run', run):
+            self.assertEqual(qos.apply({'wan0': [800, 500]}, state, lambda m: None), [])
+            self.assertIn('tc class add dev ifbwan0 parent 1: classid 1:1 htb rate 800kbit ceil 800kbit', calls)
+            shown['text'] = 'qdisc htb 1: root\nqdisc ingress ffff:'
+            calls.clear()
+            qos.apply({'wan0': [800, 500]}, state, lambda m: None)
+            self.assertFalse([c for c in calls if ' add ' in c])  # already in place
+            qos.apply({}, state, lambda m: None)
+        self.assertIn('ip link del ifbwan0', calls)
+        self.assertEqual(state, {'qos': {}})
 
 
 class Rules(Base):

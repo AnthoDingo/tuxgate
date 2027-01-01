@@ -86,6 +86,9 @@ and `avahi-daemon`, installed with the package (their own `miniupnpd` and `igmpp
 installation). UPnP keeps UniFi's secure mode and deny rules; ports are opened on the WAN only, and `miniupnpd` may refuse to open any if the WAN address is private (double NAT). A setting tuxgate does
 not understand, such as an mDNS service filter, leaves that service off with a warning.
 
+Smart Queues: the download and upload rates set in UniFi for a WAN are enforced with `htb` and `fq_codel`, which
+keeps latency low while the link is busy (download goes through an `ifb` device). Shaping costs CPU.
+
 IPv6 on local networks: static addresses, and router advertisements (`ra-only` mode) sent by dnsmasq for the /64
 present on the interface, together with the IPv6 DNS servers of the DHCP server. That prefix may come from a prefix delegation (see below). tuxgate never removes an address it did not add
 itself. Turning IPv6
@@ -117,7 +120,7 @@ nothing is written and the failure is reported. `tuxgate restore` removes these 
 - **IPv6** beyond the above: DHCPv6, the router-advertisement modes other than `ra-only`, delegated prefixes
   other than a /64 per local network. Static IPv6 routes and IPv6 NAT (DNAT/SNAT to a single
   address, only for rules marked `v6only`) are applied; a gateway of the other IP family skips the route.
-- Blocking by the IDS/IPS, QoS (Smart Queues), guest portal, filtering by application or domain.
+- Blocking by the IDS/IPS, traffic priority queues (QoS rules), guest portal, filtering by application or domain.
 - Guests have no Internet access as long as `[guest] authorized` is `none`.
 - Passwords and SSH accounts sent by UniFi are deliberately ignored.
 

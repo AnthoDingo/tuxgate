@@ -91,6 +91,10 @@ est privée (double NAT).
 Un réglage que tuxgate ne comprend pas, comme un filtre de services mDNS, laisse le service arrêté avec un
 avertissement.
 
+Smart Queues : les débits descendant et montant réglés dans UniFi pour un WAN sont imposés avec `htb` et `fq_codel`, ce
+qui garde une latence basse quand la ligne est chargée (le trafic descendant passe par une interface `ifb`). La mise en
+forme du trafic consomme du processeur.
+
 IPv6 sur les réseaux locaux : adresses statiques, et annonces de routeur (mode `ra-only`) émises par dnsmasq pour
 le /64 présent sur l'interface, avec les serveurs DNS IPv6 du serveur DHCP. Ce préfixe peut venir d'une délégation de préfixe (voir plus bas). tuxgate ne retire
 jamais une adresse qu'il n'a pas ajoutée lui-même.
@@ -125,7 +129,7 @@ n'est jamais modifié, et si networkd ne tourne pas ou ne gère pas le WAN, rien
   délégués autres qu'un /64 par réseau local. Les routes statiques IPv6 et le NAT IPv6
   (DNAT/SNAT vers une adresse unique, seulement pour les règles `v6only`) sont appliqués ; une passerelle de
   l'autre famille d'adresses fait omettre la route.
-- Le blocage par l'IDS/IPS, la QoS (Smart Queues), le portail invité, le filtrage par application ou par
+- Le blocage par l'IDS/IPS, les files de priorité (règles de QoS), le portail invité, le filtrage par application ou par
   domaine.
 - Les invités n'ont pas Internet tant que `[guest] authorized` vaut `none`.
 - Les mots de passe et comptes SSH envoyés par UniFi sont ignorés volontairement.

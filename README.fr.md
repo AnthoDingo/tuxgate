@@ -81,15 +81,16 @@ UniFi. Déclarez chaque port dans `[ports]` (`eth2 = enp3s0`) ; un port non déc
 Un réglage de switch inconnu de tuxgate, un switch sans VLAN ou un port de switch qui est aussi le WAN font refuser
 toute la configuration. La Gateway Lite émulée n'a qu'un port LAN : le contrôleur ne lui envoie pas encore de switch.
 
-Filtrage par pays : les nouvelles connexions venant des pays bloqués dans UniFi, ou allant vers eux, sont rejetées sur
+Filtrage par pays : les nouvelles connexions venant des pays choisis dans UniFi, ou allant vers eux, sont filtrées sur
 le WAN avant toute autre règle, en IPv4 et en IPv6 ; les plages privées et `always_allow` sont exemptées. Rien à
 préparer : à la première activation, tuxgate télécharge la base gratuite
 [IP to Country Lite](https://db-ip.com/db/download/ip-to-country-lite) (géolocalisation IP par DB-IP, CC BY 4.0), et
 `tuxgate-geoip.timer` installe chaque nouvelle édition mensuelle. La machine doit pouvoir joindre
 `download.db-ip.com`, que certains filtres DNS bloquent. Pour utiliser votre propre base (un CSV de lignes
 `première adresse,dernière adresse,code pays`, éventuellement compressé en gzip), indiquez `database` dans une section
-`[geoip]` de `gw.conf` et redémarrez le service après l'avoir remplacée. Sans base, ou avec un réglage autre que le
-blocage dans les deux sens, toute la configuration est refusée ; après un échec de téléchargement, elle est réessayée
+`[geoip]` de `gw.conf` et redémarrez le service après l'avoir remplacée. Le sens choisi dans UniFi (les deux,
+entrant, sortant) est suivi, et « autoriser » ne laisse passer que les pays listés. Sans base, toute la
+configuration est refusée ; après un échec de téléchargement, elle est réessayée
 toutes les 10 minutes.
 
 Détection d'intrusion : quand l'IDS/IPS est activé dans UniFi, tuxgate lance Suricata sur les réseaux locaux choisis, en

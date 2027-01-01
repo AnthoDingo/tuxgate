@@ -84,14 +84,15 @@ native VLAN (untagged) and its tagged VLANs, so access and trunk ports behave as
 a switch without VLANs, or a switch port that is also the WAN rejects the whole configuration. The emulated Gateway
 Lite has a single LAN port, so a controller does not send a switch for it yet.
 
-Country filtering: new connections from or to the countries blocked in UniFi are dropped on the WAN, before any other
+Country filtering: new connections from or to the countries chosen in UniFi are filtered on the WAN, before any other
 rule, in IPv4 and IPv6; private ranges and `always_allow` are exempt. Nothing to set up: when filtering is first
 enabled, tuxgate downloads DB-IP's free [IP to Country Lite](https://db-ip.com/db/download/ip-to-country-lite)
 database (IP geolocation by DB-IP, CC BY 4.0), and `tuxgate-geoip.timer` installs each new monthly edition. The machine
 must be able to reach `download.db-ip.com`, which some DNS filters block. To use your own database instead (a CSV of
 `first address,last address,country code` lines, possibly gzipped), set `database` in a `[geoip]` section of `gw.conf`
-and restart the service after replacing it. Without a database, or with a setting other than blocking in both
-directions, the whole configuration is rejected; after a failed download it is retried every 10 minutes.
+and restart the service after replacing it. UniFi's direction (both, incoming,
+outgoing) is followed, and "allow" lets only the listed countries through. Without a database the whole
+configuration is rejected; after a failed download it is retried every 10 minutes.
 
 Intrusion detection: when IDS/IPS is enabled in UniFi, tuxgate runs Suricata on the chosen local networks, listening
 passively, as a UniFi gateway does in alert mode. Nothing to set up: the package installs Suricata, downloads the

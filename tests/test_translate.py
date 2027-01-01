@@ -165,12 +165,27 @@ class GeoIp(Base):
             self.assertIn('oifname { "wan0" } jump geoip_out', nft)
             self.assertIn('ip daddr @geoip4 counter drop', nft)
 
+    def test_one_direction_only(self):
+        inward = self.filtering(direction='incoming').nft
+        self.assertIn('iifname { "wan0" } jump geoip_in', inward)
+        self.assertNotIn('jump geoip_out', inward)
+        outward = self.filtering(direction='outgoing').nft
+        self.assertIn('oifname { "wan0" } jump geoip_out', outward)
+        self.assertNotIn('jump geoip_in', outward)
+
+    def test_only_the_allowed_countries(self):
+        nft = self.filtering(action='allow').nft
+        chain = nft[nft.index('chain geoip_in {'):nft.index('chain geoip_out {')]
+        lines = [x.strip() for x in chain.splitlines()[1:] if x.strip() not in ('', '}')]
+        self.assertEqual(lines[-3:], ['ip saddr @geoip4 return', 'ip6 saddr @geoip6 return',
+                                      'counter drop comment "country filtering"'])
+
     def test_disabled(self):
         self.assertNotIn('geoip', self.filtering(None, enabled=False).nft)
 
     def test_doubt_refuses_the_configuration(self):
         bad = [{'database': None}, {'database': '203.0.113.0,203.0.113.255,ZZ\n'}, {'database': 'x,y,ZZ\n'},
-               {'action': 'allow'}, {'direction': 'in'}, {'exceptions': ['x']}, {'interfaces': [{'id': 'eth9'}]},
+               {'action': 'drop'}, {'direction': 'in'}, {'action': 'allow', 'countryList': []}, {'exceptions': ['x']}, {'interfaces': [{'id': 'eth9'}]},
                {'interfaces': []}, {'countryList': ['zz;']}]
         for kw in bad:
             with self.subTest(**kw), self.assertRaises(engine.ERRORS):
@@ -569,7 +584,7 @@ class PortTable(unittest.TestCase):
         with mock.patch.object(ports, '_unplugged', lambda interface: interface == 'ens38'):
             payload = {'port_table': table}
             ports.correct(payload, 'UXGA6AA', {'eth0': 'switch0', 'eth4': 'ens33', 'eth5': 'ens38'})
-        self.assertEqual((payload['usg_caps'], payload['usg2_caps']), (1 << 21, 1 << 17))
+        self.assertEqual((payload['usg_caps'], payload['usg2_caps']), (1 << 21 | 1 << 6, 1 << 17))
         self.assertEqual([(p['ifname'], p['port_idx']) for p in table], [('eth%d' % i, i + 1) for i in range(7)])
         self.assertEqual([p['ifname'] for p in table if p['up']], ['eth0', 'eth4'])
 
@@ -577,7 +592,7 @@ class PortTable(unittest.TestCase):
         table = self.table()
         payload = {'port_table': table}
         ports.correct(payload, 'UXG', {})
-        self.assertEqual(payload, {'port_table': self.table()})
+        self.assertEqual(payload, {'port_table': self.table(), 'usg_caps': 1 << 6})
 
 
 class ClientPresence(unittest.TestCase):
@@ -1684,6 +1699,15 @@ class EngineSafety(Base):
             self.e.tick()
             commit.assert_called_once()
         self.assertFalse(self.e.pending)
+
+    def test_a_last_good_that_cannot_be_restored_does_not_block_a_newer_one(self):
+        engine.write(self.e.f('last-good.json'), '{}')
+        with mock.patch.object(self.e, 'received', return_value=self.raw), \
+                mock.patch.object(self.e, 'restore_good', return_value=False), \
+                mock.patch.object(self.e, 'apply') as apply, \
+                mock.patch.object(self.e, 'reshape'), mock.patch.object(self.e.monitor, 'run'):
+            self.e.tick(first=True)
+            apply.assert_called_once_with(self.raw)
 
     def test_lost_controller_rolls_back(self):
         with mock.patch.object(self.e, '_commit', return_value=[]), \

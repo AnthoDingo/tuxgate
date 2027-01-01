@@ -276,6 +276,7 @@ class Engine:
         except ERRORS as e:
             error = str(e)
         if error is None:
+            self.pending = False
             write(self.f('last-good.json'), raw)
             write(self.f('last-good.nft'), plan.nft)
             self.status(result='appliquée', error=None, applied=digest, rejected=None, retry_after=None,
@@ -371,11 +372,15 @@ class Engine:
                 return
         if self.cfg.mode != 'apply':
             return
-        if first or self.pending:  # démarrage : d'abord ce qui marchait, la nouveauté ensuite
-            if os.path.exists(self.f('last-good.json')) and not self.restore_good():
-                return
+        stuck = False
+        if first or self.pending:  # at boot: first what worked, then what is new
+            stuck = os.path.exists(self.f('last-good.json')) and not self.restore_good()
         retry = st.get('retry_after') and time.time() >= st['retry_after']
-        if raw and digest != st.get('applied') and (digest != st.get('rejected') or retry):
+        new = raw and digest != st.get('applied') and (digest != st.get('rejected') or retry)
+        # a last good configuration that cannot be restored (ports changed by "setup") must not block a newer one
+        if stuck and not new:
+            return
+        if new:
             self.apply(raw)
         else:
             self.refresh()

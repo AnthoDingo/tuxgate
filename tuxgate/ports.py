@@ -8,6 +8,7 @@ import os
 SYS_NET = '/sys/class/net'
 WAN_REASSIGNMENT = 1 << 21  # usg_caps bit: without it the Internet page offers no port for a WAN
 ANY_PORT_REMAP = 1 << 17  # usg2_caps bit: without it saving a WAN on another port is refused
+COUNTRY_FILTERING = 1 << 6  # usg_caps bit: without it the controller never sends its country filtering
 FIBER_MEDIA = ('2.5GE',) * 4 + ('10GE', 'SFP+', 'SFP+')  # eth0 .. eth6 of a UXG-Fiber, indexed 1 .. 7
 
 
@@ -20,7 +21,8 @@ def _unplugged(interface):
 
 
 def correct(payload, device, interfaces):
-    """Fix the ports of an inform in place. `interfaces`: {emulated port: Linux interface}."""
+    """Fix the ports and capabilities of an inform in place. `interfaces`: {emulated port: Linux interface}."""
+    payload['usg_caps'] = payload.get('usg_caps', 0) | COUNTRY_FILTERING
     table = payload['port_table']
     for port in table:
         real = interfaces.get(port['ifname'])

@@ -1,7 +1,8 @@
 """Country filtering (services/geoipFiltering), as nftables sets.
 
-Follows what a UniFi gateway applies: before any user rule, new connections from (in) or to (out) the listed
-countries are dropped on the WAN interfaces, on input and forward. Private and link-local ranges are exempt.
+Follows what a UniFi gateway applies, before any user rule, to new connections on the WAN interfaces: "block" drops
+those from (incoming) or to (outgoing) the listed countries, "allow" drops those from or to every other address;
+"both" does both. Private and link-local ranges are exempt.
 
 The country database is a CSV of "first address,last address,country code" lines (IPv4 and IPv6, optionally
 gzipped). It is not shipped: DB-IP's free "IP to Country Lite" is downloaded when filtering is first enabled, then
@@ -76,16 +77,16 @@ def update(path, countries, today=None):
 
 
 def wanted(udapi, ifmap):
-    """-> {'devs': [...], 'countries': [...]} or None. Only the observed form is accepted (block, both ways)."""
+    """-> {'devs': [...], 'countries': [...], 'action': ..., 'direction': ...} or None. Anything else is refused."""
     conf = (udapi.get('services') or {}).get('geoipFiltering') or {}
     if not conf.get('enabled'):
         return None
     unknown = sorted(set(conf) - KEYS)
     if unknown:
         raise ValueError('country filtering: unknown settings: %s' % ', '.join(unknown))
-    if conf.get('action') != 'block' or conf.get('direction') != 'both':
-        raise ValueError('country filtering: only "block" in both directions is handled, not %r, %r'
-                         % (conf.get('action'), conf.get('direction')))
+    action, direction = conf.get('action'), conf.get('direction')
+    if action not in ('block', 'allow') or direction not in ('both', 'incoming', 'outgoing'):
+        raise ValueError('country filtering: unknown action or direction: %r, %r' % (action, direction))
     countries = conf.get('countryList') or []
     if not all(isinstance(c, str) and re.fullmatch('[A-Z]{2}', c) for c in countries):
         raise ValueError('country filtering: invalid country list')
@@ -97,7 +98,11 @@ def wanted(udapi, ifmap):
             raise ValueError('country filtering: unknown interface %r' % i.get('id'))
     if not devs:
         raise ValueError('country filtering: no interface')
-    return {'devs': sorted(set(devs)), 'countries': sorted(set(countries))} if countries else None
+    if not countries:
+        if action == 'allow':  # "only these countries" with none listed: not something to guess
+            raise ValueError('country filtering: no country is allowed')
+        return None
+    return {'devs': sorted(set(devs)), 'countries': sorted(set(countries)), 'action': action, 'direction': direction}
 
 
 def load(path, countries):
@@ -124,7 +129,7 @@ def load(path, countries):
     return out
 
 
-def render(table, devs, always_allow):
+def render(table, devs, always_allow, action='block', direction='both'):
     """nftables sets and chains; `table`: {4: [elements], 6: [...]}."""
     out = []
     for fam, typ in ((4, 'ipv4_addr'), (6, 'ipv6_addr')):
@@ -134,16 +139,21 @@ def render(table, devs, always_allow):
         out.append('  chain %s {' % chain)
         for fam, word in ((4, 'ip'), (6, 'ip6')):
             out.append('    %s %s { %s } return' % (word, side, EXEMPT[fam]))
-        for fam, word in ((4, 'ip'), (6, 'ip6')):
-            out.append('    %s %s @geoip%d counter drop comment "country filtering"' % (word, side, fam))
+        if action == 'allow':  # what is listed leaves the chain, the rest is dropped
+            for fam, word in ((4, 'ip'), (6, 'ip6')):
+                out.append('    %s %s @geoip%d return' % (word, side, fam))
+            out.append('    counter drop comment "country filtering"')
+        else:
+            for fam, word in ((4, 'ip'), (6, 'ip6')):
+                out.append('    %s %s @geoip%d counter drop comment "country filtering"' % (word, side, fam))
         out.append('  }')
     match = '{ %s }' % ', '.join('"%s"' % d for d in devs)
     safety = ['    %s saddr %s accept comment "safety always_allow"' % ('ip' if n.version == 4 else 'ip6', n)
               for n in always_allow]
     # "accept" here only ends this chain: the UniFi rules of the other chains still apply
-    for hook, lines in (('input', safety + ['    iifname %s jump geoip_in' % match]),
-                        ('forward', ['    iifname %s jump geoip_in' % match,
-                                     '    oifname %s jump geoip_out' % match])):
+    incoming = ['    iifname %s jump geoip_in' % match] if direction != 'outgoing' else []
+    outgoing = ['    oifname %s jump geoip_out' % match] if direction != 'incoming' else []
+    for hook, lines in (('input', safety + incoming), ('forward', incoming + outgoing)):
         out += ['  chain geoip_%s {' % hook,
                 '    type filter hook %s priority filter - 1; policy accept;' % hook,
                 '    ct state { established, related } accept'] + lines + ['  }']

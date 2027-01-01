@@ -460,7 +460,8 @@ class Firewall:
             if getattr(self.cfg, 'geoip_download', False) and not os.path.exists(self.cfg.geoip_database):
                 geoip.update(self.cfg.geoip_database, countries['countries'])
             table = geoip.load(self.cfg.geoip_database, countries['countries'])
-            out += geoip.render(table, countries['devs'], self.cfg.always_allow)
+            out += geoip.render(table, countries['devs'], self.cfg.always_allow, countries['action'],
+                                countries['direction'])
         return '\n'.join(out + ['}', ''])
 
 

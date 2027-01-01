@@ -499,7 +499,20 @@ class Ipv6(Base):
         self.assertIn('\ndhcp-range=set:br20,::,constructor:br20,ra-only,64,86400\n', conf)  # le /64 présent sur le pont
         self.assertIn('\ninterface=br20\n', conf)
         self.assertIn('\ndhcp-option=tag:br20,option6:dns-server,[2001:4860:4860::8888]\n', conf)
-        self.assertTrue(any('priorité des annonces' in w for w in plan.warnings))
+        self.assertIn('\nra-param=br20,high,600,1800\n', conf)  # the line a real UniFi gateway writes for "high"
+
+    def test_router_advertisement_priority(self):
+        for prio, line in (('low', 'ra-param=br20,low,600,1800'), ('medium', 'ra-param'), (None, 'ra-param')):
+            with self.subTest(prio):
+                self.setUp()
+                self.ra_server()['routerAdvertisement']['priority'] = prio
+                conf = self.plan().dnsmasq
+                self.assertEqual(line in conf, prio == 'low')
+        self.setUp()
+        self.ra_server()['routerAdvertisement']['priority'] = 'urgent'
+        plan = self.plan()
+        self.assertNotIn('ra-param', plan.dnsmasq)
+        self.assertTrue(any('priority "urgent" not handled' in w for w in plan.warnings))
 
     def test_ipv6_dns_servers_are_validated(self):
         self.ra_server()['dnsServers'] = ['2001:4860:4860::8888', '8.8.8.8', 'pas une adresse\nx']

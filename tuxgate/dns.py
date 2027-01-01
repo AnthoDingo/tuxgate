@@ -53,8 +53,12 @@ def _router_advertisement(s, label, ifmap, listen, body, warnings):
     if dns6:  # sent in the router advertisements (RDNSS); tagged by interface name
         for i in s.get('interfaces') or []:
             body.append('dhcp-option=tag:%s,option6:dns-server,%s' % (ifmap(str(i['id'])), ','.join(dns6)))
-    if (s.get('routerAdvertisement') or {}).get('priority') not in (None, 'medium'):
-        warnings.append('DHCP %s : priorité des annonces de routeur non appliquée' % label)
+    prio = (s.get('routerAdvertisement') or {}).get('priority')
+    if prio in ('high', 'low'):  # same interval and lifetime as the UniFi gateway writes for "high"
+        for i in s.get('interfaces') or []:
+            body.append('ra-param=%s,%s,600,1800' % (ifmap(str(i['id'])), prio))
+    elif prio not in (None, 'medium'):
+        warnings.append('DHCP %s: router advertisement priority "%s" not handled, default used' % (label, str(prio)[:20]))
 
 
 def render(udapi, ifmap, lease_file, warnings, ipv6=True):

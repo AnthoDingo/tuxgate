@@ -1,4 +1,5 @@
 """Traduction d'une configuration réelle (UniFi Network 10.6.111), sans toucher au réseau."""
+import gzip
 import json
 import os
 import shutil
@@ -128,6 +129,46 @@ class Switch(Base):
         self.assertEqual([c for c in calls if ' -j ' not in c], [
             'bridge vlan del dev lan0 vid 1', 'bridge vlan del dev lan0 vid 99', 'bridge vlan add dev lan0 vid 1',
             'bridge vlan del dev switch0 vid 1 self'])
+
+
+class GeoIp(Base):
+    """The shape a real UniFi gateway sends for country filtering (documentation addresses, made-up codes)."""
+
+    CSV = ('203.0.113.0,203.0.113.255,ZZ\n198.51.100.7,198.51.100.7,ZY\n2001:db8::,2001:db8::ffff,ZZ\n'
+           '192.0.2.0,192.0.2.255,AA\n')
+
+    def filtering(self, database=CSV, **conf):
+        self.u['services']['geoipFiltering'] = dict(
+            {'enabled': True, 'action': 'block', 'direction': 'both', 'countryList': ['ZZ', 'ZY'],
+             'interfaces': [{'id': 'eth1'}]}, **conf)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, 'geoip.csv')
+        if database is not None:
+            with open(path, 'wb') as f:
+                f.write(database if isinstance(database, bytes) else database.encode())
+        return self.plan(geoip_database=path)
+
+    def test_listed_countries_are_dropped_on_the_wan(self):
+        for database in (self.CSV, gzip.compress(self.CSV.encode())):
+            nft = self.filtering(database).nft
+            self.assertIn('elements = { 203.0.113.0-203.0.113.255, 198.51.100.7 }', nft)
+            self.assertIn('elements = { 2001:db8::-2001:db8::ffff }', nft)
+            self.assertNotIn('192.0.2.0-', nft)
+            self.assertIn('hook forward priority filter - 1', nft)
+            self.assertIn('oifname { "wan0" } jump geoip_out', nft)
+            self.assertIn('ip daddr @geoip4 counter drop', nft)
+
+    def test_disabled(self):
+        self.assertNotIn('geoip', self.filtering(None, enabled=False).nft)
+
+    def test_doubt_refuses_the_configuration(self):
+        bad = [{'database': None}, {'database': '203.0.113.0,203.0.113.255,ZZ\n'}, {'database': 'x,y,ZZ\n'},
+               {'action': 'allow'}, {'direction': 'in'}, {'exceptions': ['x']}, {'interfaces': [{'id': 'eth9'}]},
+               {'interfaces': []}, {'countryList': ['zz;']}]
+        for kw in bad:
+            with self.subTest(**kw), self.assertRaises(engine.ERRORS):
+                self.filtering(**kw)
 
 
 class Rules(Base):

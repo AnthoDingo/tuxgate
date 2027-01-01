@@ -65,6 +65,14 @@ UniFi. Déclarez chaque port dans `[ports]` (`eth2 = enp3s0`) ; un port non déc
 Un réglage de switch inconnu de tuxgate, un switch sans VLAN ou un port de switch qui est aussi le WAN font refuser
 toute la configuration. La Gateway Lite émulée n'a qu'un port LAN : le contrôleur ne lui envoie pas encore de switch.
 
+Filtrage par pays : les nouvelles connexions venant des pays bloqués dans UniFi, ou allant vers eux, sont rejetées sur
+le WAN avant toute autre règle, en IPv4 et en IPv6 ; les plages privées et `always_allow` sont exemptées. Il faut une
+base de pays que tuxgate ne fournit pas, un CSV de lignes `première adresse,dernière adresse,code pays` comme la base
+gratuite [IP to Country Lite](https://db-ip.com/db/download/ip-to-country-lite) de DB-IP (CC BY 4.0). Enregistrez-la
+sous `/var/lib/tuxgate/geoip.csv` (contenu gzip accepté), ou indiquez `database` dans une section `[geoip]` de
+`gw.conf`. Après l'avoir remplacée, redémarrez le service tuxgate. Sans elle, ou avec un réglage autre que le blocage
+dans les deux sens, toute la configuration est refusée.
+
 IPv6 sur les réseaux locaux : adresses statiques, et annonces de routeur (mode `ra-only`) émises par dnsmasq pour
 le /64 présent sur l'interface, avec les serveurs DNS IPv6 du serveur DHCP. Ce préfixe peut venir d'une délégation de préfixe (voir plus bas). tuxgate ne retire
 jamais une adresse qu'il n'a pas ajoutée lui-même.

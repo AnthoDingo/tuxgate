@@ -6,6 +6,8 @@ toute la configuration ; une règle d'autorisation non traduisible est omise ave
 import ipaddress
 import re
 
+from . import geoip
+
 TABLE = 'tuxgate'
 BASE = {'INPUT': 'input', 'FORWARD': 'forward', 'OUTPUT': 'output'}
 RULE_KEYS = {'id', 'target', 'description', 'enabled', 'log', 'originId', 'ipVersion', 'protocol', 'source',
@@ -391,6 +393,7 @@ class Firewall:
         chains = self._filter()
         pre, post = self._nat()
         marks = self._marks()
+        countries = geoip.wanted(self.u, self.ifmap)
         out = ['# Généré par tuxgate : ne pas modifier',
                'table inet %s' % TABLE, 'delete table inet %s' % TABLE, 'table inet %s {' % TABLE]
 
@@ -427,6 +430,9 @@ class Firewall:
         if marks:
             out += ['  chain pbr_mark {', '    type filter hook prerouting priority mangle; policy accept;']
             out += ['    ' + x for x in marks] + ['  }']
+        if countries:
+            table = geoip.load(self.cfg.geoip_database, countries['countries'])
+            out += geoip.render(table, countries['devs'], self.cfg.always_allow)
         return '\n'.join(out + ['}', ''])
 
 

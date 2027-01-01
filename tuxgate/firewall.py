@@ -7,7 +7,7 @@ import ipaddress
 import os
 import re
 
-from . import geoip
+from . import geoip, traffic
 
 TABLE = 'tuxgate'
 BASE = {'INPUT': 'input', 'FORWARD': 'forward', 'OUTPUT': 'output'}
@@ -82,11 +82,12 @@ def _comment(rule):
 
 
 class Firewall:
-    def __init__(self, udapi, cfg, ifmap, live, warnings, policy=None, upnp=None, clamp=None, dnsfilter=()):
+    def __init__(self, udapi, cfg, ifmap, live, warnings, policy=None, upnp=None, clamp=None, dnsfilter=(), wans=()):
         self.u, self.cfg, self.ifmap, self.live, self.warn = udapi, cfg, ifmap, live, warnings
         self.clamp = sorted(clamp or [])  # tunnel interfaces whose TCP MSS follows the path MTU
         self.policy = policy or {'rules': [], 'tables': {}}  # policy routing (see pbr.py)
         self.upnp = upnp   # {'wan': device}: chains miniupnpd fills (see lan.py)
+        self.wans = wans   # Internet interfaces, whose traffic is counted per client
         self.dnsfilter = dnsfilter   # redirections to the filtering resolvers (see dnsfilter.py)
         self.ids = {}      # (préfixe, nom UniFi) -> identifiant nft
         self.sets = {}     # nom UniFi -> (type, {4: [...], 6: [...]} ou liste)
@@ -443,6 +444,8 @@ class Firewall:
                                          ('nat_post', 'postrouting', 'srcnat', post)):
             out += ['  chain %s {' % ident, '    type nat hook %s priority %s; policy accept;' % (hook, prio)]
             out += ['    ' + x for x in lines] + ['  }']
+        if self.wans:
+            out += traffic.rules(self.wans)
         if marks:
             out += ['  chain pbr_mark {', '    type filter hook prerouting priority mangle; policy accept;']
             out += ['    ' + x for x in marks] + ['  }']

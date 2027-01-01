@@ -13,7 +13,7 @@ import unittest
 from ipaddress import ip_network
 from unittest import mock
 
-from tuxgate import cli, engine, firewall, geoip, ids, lan, net, pd, qos, switch, wan
+from tuxgate import cli, engine, firewall, geoip, ids, lan, net, pd, qos, switch, traffic, wan
 from tuxgate import config as tg_config
 
 FIXTURE = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-10.6.111.json')
@@ -497,6 +497,31 @@ class BridgeAddress(unittest.TestCase):
     def test_a_plain_bridge_carries_the_address_of_one_of_its_ports(self):
         link = {'name': 'br1', 'kind': 'bridge', 'members': ['lan1', 'missing']}
         self.assertEqual(net.bridge_macs(link, [link], self.LIVE), ['02:00:00:00:00:02'])
+
+
+class ClientTraffic(Base):
+    def test_the_forwarded_internet_traffic_is_counted(self):
+        nft = self.plan().nft
+        self.assertIn('oifname { "wan0" } iifname != { "wan0" } update @acct_tx { ip saddr counter }', nft)
+        self.assertIn('iifname { "wan0" } oifname != { "wan0" } update @acct_rx { ip daddr counter }', nft)
+
+    def test_counters_per_mac(self):
+        def run(cmd, **kw):
+            size = 500 if cmd[-1] == 'acct_rx' else 40
+            elems = [{'elem': {'val': ip, 'counter': {'bytes': size}}} for ip in ('192.168.1.5', '192.168.20.5')]
+            return types.SimpleNamespace(returncode=0, stdout=json.dumps({'nftables': [{'set': {'elem': elems}}]}))
+
+        data = {'host_table': [{'mac': 'aa', 'ip': '192.168.1.5'}, {'mac': 'bb', 'ip': '192.168.1.6'}],
+                'networks': [{'host_table': [{'mac': 'aa', 'ip': '192.168.20.5'}]}]}
+        with mock.patch.object(net, 'run', run):
+            traffic.collect(data)
+        self.assertEqual(data['client_traffic'], {'aa': {'rx': 1000, 'tx': 80}, 'bb': {'rx': 0, 'tx': 0}})
+
+    def test_no_counters_in_simulation(self):
+        data = {'client_traffic': {}}
+        with mock.patch.object(net, 'run', return_value=types.SimpleNamespace(returncode=1)):
+            traffic.collect(data)
+        self.assertNotIn('client_traffic', data)
 
 
 class Rules(Base):

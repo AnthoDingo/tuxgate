@@ -1,15 +1,15 @@
 [Unit]
-Description=UniFi : présente cette machine au contrôleur (protocole inform)
+Description=UniFi: presents this machine to the controller (inform protocol)
 After=network.target tuxgate-apply.service
 ConditionPathExists=/var/lib/tuxgate/emulator.conf
 
 [Service]
 Environment=UNIFI_GW_CONFIG=/var/lib/tuxgate/emulator.conf
 Environment=UNIFI_GW_LOG_LEVEL=INFO
-Environment=PYTHONPATH=/usr/lib/tuxgate/shim
+Environment=PYTHONPATH=/usr/lib/tuxgate/shim:/usr/lib/tuxgate
 EnvironmentFile=-/var/lib/tuxgate/inform.env
 WorkingDirectory=/usr/lib/tuxgate/emulator
-ExecStart=/usr/bin/python3 -B unifi_gateway.py run
+ExecStart=/usr/bin/python3 -B -m tuxgate.inform run
 Restart=always
 RestartSec=10
 UMask=0077

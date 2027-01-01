@@ -65,20 +65,21 @@ class Plan:
                 entry[key] = sorted(set(entry.get(key, [])) | set(link['addrs6']))
         self.policy = pbr.wanted(udapi, cfg, self.links, self.warnings)
         self.dnsfilter = dnsfilter.wanted(udapi, self.ifmap, self.links, self.warnings)
-        fw = firewall.Firewall(udapi, cfg, self.ifmap, live, self.warnings, self.policy, self.lan['upnp'],
-                               [x['name'] for x in self.links if x.get('clamp')], self.dnsfilter)
-        self.nft = fw.render()
-        self.dynamic = fw.dynamic
-        leases = cfg.path_in_state('dnsmasq.leases')
-        self.dnsmasq = dns.render(udapi, self.ifmap, leases, self.warnings)
-        # fallback: if dnsmasq rejects the IPv6 advertisements (syntax not verified everywhere), the rest still applies
-        self.dnsmasq_no_ra = dns.render(udapi, self.ifmap, leases, [], ipv6=False)
         self.wan_devs = []
         for uid in sorted(wan.uids(udapi, cfg)):
             try:
                 self.wan_devs.append(self.ifmap(uid))
             except KeyError:
                 pass
+        fw = firewall.Firewall(udapi, cfg, self.ifmap, live, self.warnings, self.policy, self.lan['upnp'],
+                               [x['name'] for x in self.links if x.get('clamp')], self.dnsfilter,
+                               self.wan_devs)
+        self.nft = fw.render()
+        self.dynamic = fw.dynamic
+        leases = cfg.path_in_state('dnsmasq.leases')
+        self.dnsmasq = dns.render(udapi, self.ifmap, leases, self.warnings)
+        # fallback: if dnsmasq rejects the IPv6 advertisements (syntax not verified everywhere), the rest still applies
+        self.dnsmasq_no_ra = dns.render(udapi, self.ifmap, leases, [], ipv6=False)
         self.wans = wan.wanted(udapi, self.ifmap, self.warnings)
         for k in sorted(set(udapi) - KNOWN):
             if udapi[k]:

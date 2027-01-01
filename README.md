@@ -93,6 +93,10 @@ not understand, such as an mDNS service filter, leaves that service off with a w
 Smart Queues: the download and upload rates set in UniFi for a WAN are enforced with `htb` and `fq_codel`, which
 keeps latency low while the link is busy (download goes through an `ifb` device). Shaping costs CPU.
 
+Client traffic: the controller receives how much each client downloads from and sends to the Internet (IPv4 only,
+counted by nftables; the counters restart when a new configuration is applied). In UniFi, "Traffic Identification"
+must be on to show it in the topology. Applications are not identified.
+
 Domain blocking: the domains blocked in UniFi for a network or a device are enforced by a filtering `dnsmasq` to which
 the clients' DNS queries (port 53) are redirected. Encrypted DNS (DoH, DoT) bypasses it.
 

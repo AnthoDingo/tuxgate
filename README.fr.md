@@ -95,6 +95,11 @@ Smart Queues : les débits descendant et montant réglés dans UniFi pour un WAN
 qui garde une latence basse quand la ligne est chargée (le trafic descendant passe par une interface `ifb`). La mise en
 forme du trafic consomme du processeur.
 
+Trafic des clients : le contrôleur reçoit ce que chaque client télécharge d'Internet et y envoie (IPv4 seulement,
+compté par nftables ; les compteurs repartent de zéro quand une nouvelle configuration est appliquée). Dans UniFi,
+« Traffic Identification » doit être activé pour l'afficher dans la topologie. Les applications ne sont pas
+identifiées.
+
 Blocage de domaines : les domaines bloqués dans UniFi pour un réseau ou un appareil sont appliqués par un `dnsmasq`
 filtrant vers lequel les requêtes DNS des clients (port 53) sont redirigées. Le DNS chiffré (DoH, DoT) le contourne.
 

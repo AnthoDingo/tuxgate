@@ -187,6 +187,14 @@ def foreign_firewalls():
             and c['chain']['table'] != 'tuxgate']
 
 
+def resolver_conflict():
+    """The distribution's dnsmasq listens on every address and keeps tuxgate's DNS and DHCP from starting."""
+    if net.run(['systemctl', 'is-active', '--quiet', 'dnsmasq.service'], check=False).returncode:
+        return None
+    return ('dnsmasq.service of the distribution is running and can keep the DNS and DHCP of tuxgate from starting: '
+            'sudo systemctl disable --now dnsmasq')
+
+
 def cmd_plan(a):
     cfg = Config()
     _, plan = current_plan(cfg)
@@ -197,6 +205,9 @@ def cmd_plan(a):
     log('Validation : correcte')
     for t in dict.fromkeys(foreign_firewalls()):
         log('! la table %s bloque par défaut : elle s\'ajoute aux règles UniFi et peut couper le routage' % t)
+    conflict = resolver_conflict()
+    if conflict and plan.dnsmasq:
+        log('! ' + conflict)
 
 
 def cmd_enable(a):
@@ -240,6 +251,9 @@ def cmd_status(a):
         log('Erreur        : %s' % st['error'])
     for w in st.get('warnings') or []:
         log('  ! ' + w)
+    conflict = resolver_conflict()
+    if conflict and cfg.mode == 'apply':
+        log('  ! ' + conflict)
 
 
 def cmd_run(a):

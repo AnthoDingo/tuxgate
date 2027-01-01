@@ -149,6 +149,8 @@ UniFi shows a configuration as applied even if this machine rejected it: `tuxgat
 - Uninstalling the package restores the network to its original state.
 
 Another firewall (ufw, Docker) stacks on top of this one and can break routing; `plan` reports it.
+The `dnsmasq.service` of the distribution (full `dnsmasq` package) is disabled at installation if it was never
+configured; while it runs, it keeps the DNS and DHCP of tuxgate from starting, and `plan` and `status` report it.
 The LAN must not also be configured by NetworkManager.
 
 ## Development

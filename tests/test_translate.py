@@ -477,6 +477,13 @@ class DomainBlocking(Base):
         self.assertIn('redirect to :1053', plan.nft)
 
 
+class DistroResolver(unittest.TestCase):
+    def test_a_running_distribution_dnsmasq_is_reported(self):
+        for code, expected in ((0, True), (3, False)):
+            with mock.patch.object(net, 'run', return_value=types.SimpleNamespace(returncode=code)):
+                self.assertEqual(bool(cli.resolver_conflict()), expected)
+
+
 class Rules(Base):
     def test_known_rules(self):
         nft = self.plan().nft

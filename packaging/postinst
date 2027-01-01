@@ -22,6 +22,20 @@ if [ "$1" = configure ]; then
             mkdir -p -m 700 /var/lib/tuxgate
             : > "$done_file"
         fi
+        # The full "dnsmasq" package, when present, listens on every address: tuxgate's own instance could not start
+        # after a reboot. Disabled once, and only if it was never configured.
+        done_file=/var/lib/tuxgate/dnsmasq.handled
+        if [ ! -e "$done_file" ]; then
+            shipped=$(dpkg-query -W -f='${Conffiles}\n' dnsmasq 2>/dev/null \
+                | awk '$1 == "/etc/dnsmasq.conf" { print $2 }')
+            if [ -n "$shipped" ] \
+                    && [ "$(md5sum /etc/dnsmasq.conf 2>/dev/null | cut -d' ' -f1)" = "$shipped" ] \
+                    && [ -z "$(ls /etc/dnsmasq.d 2>/dev/null | grep -vx README)" ]; then
+                systemctl disable --now dnsmasq.service || true
+            fi
+            mkdir -p -m 700 /var/lib/tuxgate
+            : > "$done_file"
+        fi
         # Same for the instances these packages start on their own: tuxgate runs them only when UniFi asks
         done_file=/var/lib/tuxgate/lan-services.handled
         if [ ! -e "$done_file" ]; then

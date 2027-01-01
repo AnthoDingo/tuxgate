@@ -158,6 +158,9 @@ UniFi affiche une configuration comme appliquée même si cette machine l'a refu
 - Désinstaller le paquet rend au réseau son état d'origine.
 
 Un autre pare-feu (ufw, Docker) s'ajoute à celui-ci et peut couper le routage ; `plan` le signale.
+Le `dnsmasq.service` de la distribution (paquet `dnsmasq` complet) est désactivé à l'installation s'il n'a jamais
+été configuré ; tant qu'il tourne, il empêche le DNS et le DHCP de tuxgate de démarrer, et `plan` et `status` le
+signalent.
 Le LAN ne doit pas être aussi configuré par NetworkManager.
 
 ## Développement

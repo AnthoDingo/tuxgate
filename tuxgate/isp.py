@@ -1,8 +1,9 @@
 """The Internet line of each WAN: the name of its provider, and UniFi's speed test.
 
-The provider is what ipinfo.io says about the public address the WAN goes out with. The request leaves through
-that WAN's own interface, so each WAN is told apart; it is made at most every few hours, and "[isp] lookup = no" in
-gw.conf turns it off. The speed test is speedtest-cli, run when the controller asks for it, through the
+The provider is what the lookup service of UniFi gateways says about the public address the WAN goes out with, so
+the controller shows what it would show for one. That service is not documented for other devices: when it does not
+answer, ipinfo.io is asked instead. The request leaves through the WAN's own interface, so each WAN is told apart;
+it is made at most every few hours, and "[isp] lookup = no" in gw.conf turns it off. The speed test is speedtest-cli, run when the controller asks for it, through the
 interface of the WAN it asks about.
 
 The controller gets the provider in `geo_info`, per WAN. The vendored emulator cannot detect it and its speed test
@@ -20,7 +21,6 @@ import tempfile
 import threading
 import time
 
-HOST, PATH = 'ipinfo.io', '/json'
 EVERY = 6 * 3600  # seconds an answer is kept
 RETRY = 600  # seconds before asking again after a failure
 MAX_ANSWER = 4096
@@ -72,8 +72,29 @@ def _text(value):
     return ''.join(c for c in value if c.isprintable())[:64].strip() if isinstance(value, str) else ''
 
 
-def parse(body):
-    """ipinfo.io's answer -> the controller's geo_info entry, or None when it names no provider."""
+def parse_ubiquiti(body):
+    """geo.svc.ui.com's answer -> the controller's geo_info entry, or None when it names no provider."""
+    try:
+        data = json.loads(body)
+        name = _text(data.get('isp')) or _text(data.get('organization'))
+        if not name:
+            return None
+        out = {'isp_name': name, 'isp_organization': _text(data.get('organization')) or name}
+        for key in ('city', 'country_code', 'country_name', 'continent_code', 'timezone'):
+            if _text(data.get(key)):
+                out[key] = _text(data.get(key))
+        for key in ('asn', 'latitude', 'longitude', 'accuracy'):
+            if type(data.get(key)) in (int, float):
+                out[key] = data[key]
+        if data.get('address'):
+            out['address'] = str(ipaddress.ip_address(data['address']))
+        return out
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def parse_ipinfo(body):
+    """ipinfo.io's answer -> the same entry, with the fewer fields it has."""
     try:
         data = json.loads(body)
         org = _text(data.get('org'))
@@ -94,16 +115,29 @@ def parse(body):
         return None
 
 
-def lookup(dev):
-    connection = _BoundHTTPS(dev, HOST)
+SERVICES = (('geo.svc.ui.com', '/geo', parse_ubiquiti), ('ipinfo.io', '/json', parse_ipinfo))
+
+
+def _ask(dev, host, path):
+    """-> the body of the answer, or None."""
+    connection = _BoundHTTPS(dev, host)
     try:
-        connection.request('GET', PATH, headers={'Accept': 'application/json', 'User-Agent': 'tuxgate'})
+        connection.request('GET', path, headers={'Accept': 'application/json', 'User-Agent': 'tuxgate'})
         response = connection.getresponse()
-        return parse(response.read(MAX_ANSWER)) if response.status == 200 else None
+        return response.read(MAX_ANSWER) if response.status == 200 else None
     except (OSError, http.client.HTTPException):
         return None
     finally:
         connection.close()
+
+
+def lookup(dev, ask=_ask):
+    for host, path, parse in SERVICES:
+        body = ask(dev, host, path)
+        answer = parse(body) if body else None
+        if answer:
+            return answer
+    return None
 
 
 def _background(work):

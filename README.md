@@ -107,7 +107,8 @@ installation). UPnP keeps UniFi's secure mode and deny rules; ports are opened o
 not understand, such as an mDNS service filter, leaves that service off with a warning.
 
 Internet provider: the name of each WAN's provider (with its AS number and city) is shown in UniFi. tuxgate asks
-`ipinfo.io` through that WAN, every six hours, so this service sees the public address of each line. To turn it off,
+through that WAN, every six hours, the service UniFi gateways use (`geo.svc.ui.com`, run by Ubiquiti and undocumented),
+or `ipinfo.io` when it does not answer: these services see the public address of each line. To turn it off,
 add `lookup = no` under `[isp]` in `/etc/tuxgate/gw.conf` and restart `tuxgate-inform`.
 
 Speed test: UniFi's speed test runs `speedtest-cli` (Ookla's speedtest.net servers, installed with the package). It

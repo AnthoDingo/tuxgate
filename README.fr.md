@@ -109,8 +109,9 @@ Un réglage que tuxgate ne comprend pas, comme un filtre de services mDNS, laiss
 avertissement.
 
 Fournisseur d'accès : le nom du fournisseur de chaque WAN (avec son numéro d'AS et la ville) est affiché dans UniFi.
-tuxgate interroge `ipinfo.io` à travers ce WAN, toutes les six heures : ce service voit donc l'adresse publique de
-chaque ligne. Pour le désactiver, ajoutez `lookup = no` sous `[isp]` dans `/etc/tuxgate/gw.conf` puis redémarrez
+tuxgate interroge à travers ce WAN, toutes les six heures, le service qu'utilisent les passerelles UniFi
+(`geo.svc.ui.com`, d'Ubiquiti, non documenté), ou `ipinfo.io` s'il ne répond pas : ces services voient donc l'adresse
+publique de chaque ligne. Pour le désactiver, ajoutez `lookup = no` sous `[isp]` dans `/etc/tuxgate/gw.conf` puis redémarrez
 `tuxgate-inform`.
 
 Test de débit : le test d'UniFi lance `speedtest-cli` (serveurs speedtest.net d'Ookla, installé avec le paquet). Il

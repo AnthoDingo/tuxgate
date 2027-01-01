@@ -2450,11 +2450,28 @@ class SecondWanHealth(unittest.TestCase):
 class InternetProvider(unittest.TestCase):
     ANSWER = b'{"ip": "203.0.113.7", "city": "Lyon", "org": "AS3215 Orange S.A."}'
 
+    def test_the_service_of_unifi_gateways_comes_first(self):
+        body = (b'{"address": "203.0.113.7", "continent_code": "EU", "country_code": "FR", "country_name": "France",'
+                b' "city": "Lyon", "latitude": 45.7, "longitude": 4.8, "accuracy": 5, "asn": 3215,'
+                b' "organization": "Orange", "timezone": "Europe/Paris", "isp": "Orange", "other": "x"}')
+        entry = isp.parse_ubiquiti(body)
+        self.assertEqual((entry['isp_name'], entry['asn'], entry['latitude'], entry['address'], 'other' in entry),
+                         ('Orange', 3215, 45.7, '203.0.113.7', False))
+        for bad in (b'', b'[]', b'{}', b'{"isp": 3}', b'{"isp": "x", "address": "nonsense"}'):
+            self.assertIsNone(isp.parse_ubiquiti(bad), bad)
+        asked = []
+        answers = {'geo.svc.ui.com': body, 'ipinfo.io': self.ANSWER}
+        self.assertEqual(isp.lookup('ens2', lambda dev, host, path: asked.append(host) or answers[host])['isp_name'],
+                         'Orange')
+        self.assertEqual(asked, ['geo.svc.ui.com'])
+        answers['geo.svc.ui.com'] = None  # unreachable or closed: the other service answers
+        self.assertEqual(isp.lookup('ens2', lambda dev, host, path: answers[host])['isp_name'], 'Orange S.A.')
+
     def test_answer_of_the_lookup_service(self):
-        self.assertEqual(isp.parse(self.ANSWER), {'isp_name': 'Orange S.A.', 'isp_organization': 'Orange S.A.',
+        self.assertEqual(isp.parse_ipinfo(self.ANSWER), {'isp_name': 'Orange S.A.', 'isp_organization': 'Orange S.A.',
                                                   'asn': 3215, 'city': 'Lyon', 'address': '203.0.113.7'})
         for bad in (b'', b'[]', b'{}', b'{"org": 3}', b'{"org": "AS3215 x", "ip": "nonsense"}'):
-            self.assertIsNone(isp.parse(bad), bad)
+            self.assertIsNone(isp.parse_ipinfo(bad), bad)
 
     def test_each_wan_gets_its_own_provider(self):
         ports = [{'name': 'LAN', 'type': 'lan', 'realif': 'ens1'}, {'name': 'WAN', 'type': 'wan', 'realif': 'ens2'},

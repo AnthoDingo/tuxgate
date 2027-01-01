@@ -97,11 +97,12 @@ def wanted(udapi, ifmap, warnings):
     return out
 
 
-def dns_ok(dev, server, domain, timeout=None):
-    """True when `server` answers an A query for `domain` sent through `dev` with at least one record."""
+def dns_query(dev, server, domain, timeout=None):
+    """-> the answer of `server` to an A query for `domain` sent through `dev`, when it holds at least one record;
+    else None."""
     labels = domain.rstrip('.').split('.')
     if not all(0 < len(label) < 64 for label in labels):
-        return False
+        return None
     ident = random.getrandbits(16)
     query = struct.pack('>HHHHHH', ident, 0x0100, 1, 0, 0, 0)  # recursion desired, one question
     query += b''.join(bytes([len(label)]) + label.encode('ascii') for label in labels)
@@ -113,9 +114,15 @@ def dns_ok(dev, server, domain, timeout=None):
             sock.sendto(query, (server, 53))
             data, peer = sock.recvfrom(1500)
     except (OSError, UnicodeError):
-        return False
-    return (peer[0] == server and len(data) >= 12 and struct.unpack('>H', data[:2])[0] == ident
-            and bool(data[2] & 0x80) and data[3] & 0x0F == 0 and struct.unpack('>H', data[6:8])[0] > 0)
+        return None
+    ok = (peer[0] == server and len(data) >= 12 and struct.unpack('>H', data[:2])[0] == ident
+          and bool(data[2] & 0x80) and data[3] & 0x0F == 0 and struct.unpack('>H', data[6:8])[0] > 0)
+    return data if ok else None
+
+
+def dns_ok(dev, server, domain, timeout=None):
+    """True when `server` answers an A query for `domain` sent through `dev` with at least one record."""
+    return dns_query(dev, server, domain, timeout) is not None
 
 
 class Monitor:

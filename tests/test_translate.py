@@ -2461,11 +2461,38 @@ class InternetProvider(unittest.TestCase):
             self.assertIsNone(isp.parse_ubiquiti(bad), bad)
         asked = []
         answers = {'geo.svc.ui.com': body, 'ipinfo.io': self.ANSWER}
-        self.assertEqual(isp.lookup('ens2', lambda dev, host, path: asked.append(host) or answers[host])['isp_name'],
+        self.assertEqual(isp.lookup('ens2', (), lambda dev, host, path, servers: asked.append(host) or answers[host])['isp_name'],
                          'Orange')
         self.assertEqual(asked, ['geo.svc.ui.com'])
         answers['geo.svc.ui.com'] = None  # unreachable or closed: the other service answers
-        self.assertEqual(isp.lookup('ens2', lambda dev, host, path: answers[host])['isp_name'], 'Orange S.A.')
+        self.assertEqual(isp.lookup('ens2', (), lambda dev, host, path, servers: answers[host])['isp_name'], 'Orange S.A.')
+
+    def test_the_dns_servers_of_unifi_resolve_the_service(self):
+        config = json.dumps({'udapi': {'system': {'dnsServers': [
+            {'type': 'static', 'address': '8.8.8.8', 'interface': 'eth4'}, {'address': '2001:db8::1', 'interface': 'eth4'},
+            {'address': '1.1.1.1', 'interface': 'eth5.832'}, {'type': 'dynamic'}]}}})
+        self.assertEqual(isp.wan_dns(config), {'eth4': ['8.8.8.8'], 'eth5': ['1.1.1.1']})
+        for bad in ('', '[]', '{"udapi": {}}'):
+            self.assertEqual(isp.wan_dns(bad), {}, bad)
+        name = b'\x03geo\x03svc\x00'
+        answer = (struct.pack('>HHHHHH', 1, 0x8180, 1, 2, 0, 0) + name + struct.pack('>HH', 1, 1)
+                  + b'\xc0\x0c' + struct.pack('>HHIH', 5, 1, 60, 2) + b'\xc0\x0c'  # an alias first
+                  + b'\xc0\x0c' + struct.pack('>HHIH', 1, 1, 60, 4) + bytes([203, 0, 113, 7]))
+        self.assertEqual(isp.first_address(answer), '203.0.113.7')
+        self.assertIsNone(isp.first_address(answer[:20]))
+        asked = []
+        query = lambda dev, server, host: asked.append(server) or (answer if server == 'b' else None)
+        self.assertEqual(isp.resolve('ens2', ['a', 'b'], 'geo.svc', query), '203.0.113.7')
+        self.assertEqual(asked, ['a', 'b'])
+
+    def test_other_dns_servers_are_asked_at_once(self):
+        asked = []
+        cache = isp.Providers(lambda dev, servers: asked.append(servers) or {'isp_name': 'a'}, lambda: 0,
+                              lambda work: work())
+        cache('ens2')
+        cache('ens2')
+        cache('ens2', ['8.8.8.8'])
+        self.assertEqual(asked, [(), ('8.8.8.8',)])
 
     def test_answer_of_the_lookup_service(self):
         self.assertEqual(isp.parse_ipinfo(self.ANSWER), {'isp_name': 'Orange S.A.', 'isp_organization': 'Orange S.A.',
@@ -2477,18 +2504,18 @@ class InternetProvider(unittest.TestCase):
         ports = [{'name': 'LAN', 'type': 'lan', 'realif': 'ens1'}, {'name': 'WAN', 'type': 'wan', 'realif': 'ens2'},
                  {'name': 'WAN2', 'type': 'wan', 'realif': 'ens3'}]
         payload = {}
-        isp.add(payload, ports, lambda dev: {'isp_name': dev}, ['ens2.832', 'ens3'])
+        isp.add(payload, ports, lambda dev, servers: {'isp_name': dev}, ['ens2.832', 'ens3'])
         self.assertEqual(payload['geo_info'], {'WAN': {'isp_name': 'ens2.832'}, 'WAN2': {'isp_name': 'ens3'}})
 
     def test_no_route_no_question_and_a_name_set_by_hand_stays(self):
         ports = [{'name': 'WAN', 'type': 'wan', 'realif': 'ens2'}, {'name': 'WAN2', 'type': 'wan', 'realif': 'ens3'}]
         payload, asked = {'geo_info': {'WAN': {'isp_name': 'mine'}}}, []
-        isp.add(payload, ports, lambda dev: asked.append(dev) or {'isp_name': 'found'}, ['ens2'])
+        isp.add(payload, ports, lambda dev, servers: asked.append(dev) or {'isp_name': 'found'}, ['ens2'])
         self.assertEqual((asked, payload['geo_info']), (['ens2'], {'WAN': {'isp_name': 'mine'}}))
 
     def test_answers_are_kept_and_failures_retried_later(self):
         now, answers, asked = [0], [{'isp_name': 'a'}, None, {'isp_name': 'b'}], []
-        cache = isp.Providers(lambda dev: asked.append(dev) or answers.pop(0), lambda: now[0], lambda work: work())
+        cache = isp.Providers(lambda dev, servers: asked.append(dev) or answers.pop(0), lambda: now[0], lambda work: work())
         cache('ens2')
         self.assertEqual(cache('ens2'), {'isp_name': 'a'})
         self.assertEqual(len(asked), 1)

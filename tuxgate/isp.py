@@ -2,9 +2,11 @@
 
 The provider is what the lookup service of UniFi gateways says about the public address the WAN goes out with, so
 the controller shows what it would show for one. That service is not documented for other devices: when it does not
-answer, ipinfo.io is asked instead. The request leaves through the WAN's own interface, so each WAN is told apart;
-it is made at most every few hours, and "[isp] lookup = no" in gw.conf turns it off. The speed test is speedtest-cli, run when the controller asks for it, through the
-interface of the WAN it asks about.
+answer, ipinfo.io is asked instead. The request leaves through the WAN's own interface, so each WAN is told apart, and the name of the service is asked
+to the DNS servers set for that WAN in UniFi (the system's resolver when there are none);
+it is made at most every few hours, and "[isp] lookup = no" in gw.conf turns it off.
+
+The speed test is speedtest-cli, run when the controller asks for it, through the interface of the WAN it asks about.
 
 The controller gets the provider in `geo_info`, per WAN. The vendored emulator cannot detect it and its speed test
 would stop the informs for half a minute and write into a read-only directory: both are completed here.
@@ -15,11 +17,14 @@ import json
 import os
 import socket
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+
+from . import wan as wans_of
 
 EVERY = 6 * 3600  # seconds an answer is kept
 RETRY = 600  # seconds before asking again after a failure
@@ -49,12 +54,13 @@ LIMIT = 120  # seconds a speed test may take
 class _BoundHTTPS(http.client.HTTPSConnection):
     """HTTPS through one interface, whatever the default route says (needs root)."""
 
-    def __init__(self, dev, host):
+    def __init__(self, dev, host, address=None):
         super().__init__(host, timeout=8)
-        self.dev = dev
+        self.dev, self.address = dev, address
 
     def connect(self):
-        address = socket.getaddrinfo(self.host, self.port, socket.AF_INET, socket.SOCK_STREAM)[0][4]
+        address = (self.address, self.port) if self.address else \
+            socket.getaddrinfo(self.host, self.port, socket.AF_INET, socket.SOCK_STREAM)[0][4]
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
             sock.settimeout(self.timeout)
@@ -118,9 +124,63 @@ def parse_ipinfo(body):
 SERVICES = (('geo.svc.ui.com', '/geo', parse_ubiquiti), ('ipinfo.io', '/json', parse_ipinfo))
 
 
-def _ask(dev, host, path):
+def _past_name(data, at):
+    """-> the offset after the name that starts at `at` of a DNS message."""
+    while data[at]:
+        if data[at] & 0xC0:  # a pointer to a name written earlier
+            return at + 2
+        at += data[at] + 1
+    return at + 1
+
+
+def first_address(data):
+    """-> the first IPv4 address of a DNS answer, or None."""
+    try:
+        questions, answers = struct.unpack('>HH', data[4:8])
+        at = 12
+        for _ in range(questions):
+            at = _past_name(data, at) + 4
+        for _ in range(answers):
+            at = _past_name(data, at)
+            kind, _, _, size = struct.unpack('>HHIH', data[at:at + 10])
+            at += 10
+            if kind == 1 and size == 4 and len(data) >= at + 4:
+                return str(ipaddress.IPv4Address(data[at:at + 4]))
+            at += size
+    except (IndexError, struct.error):
+        pass
+    return None
+
+
+def resolve(dev, servers, host, query=wans_of.dns_query):
+    """-> the address of `host` according to the first of `servers` that answers through `dev`, or None."""
+    for server in servers:
+        data = query(dev, server, host)
+        address = first_address(data) if data else None
+        if address:
+            return address
+    return None
+
+
+def wan_dns(provisioned):
+    """-> {emulated port: [IPv4 DNS servers]} of the WANs, from the configuration UniFi sent ('' : for any WAN)."""
+    out = {}
+    try:
+        entries = json.loads(provisioned)['udapi']['system']['dnsServers']
+        for entry in entries:
+            try:
+                address = str(ipaddress.IPv4Address(entry['address']))
+            except (KeyError, ValueError, TypeError):
+                continue
+            out.setdefault(str(entry.get('interface') or '').split('.')[0], []).append(address)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return {}
+    return out
+
+
+def _ask(dev, host, path, servers=()):
     """-> the body of the answer, or None."""
-    connection = _BoundHTTPS(dev, host)
+    connection = _BoundHTTPS(dev, host, resolve(dev, servers, host))
     try:
         connection.request('GET', path, headers={'Accept': 'application/json', 'User-Agent': 'tuxgate'})
         response = connection.getresponse()
@@ -131,9 +191,9 @@ def _ask(dev, host, path):
         connection.close()
 
 
-def lookup(dev, ask=_ask):
+def lookup(dev, servers=(), ask=_ask):
     for host, path, parse in SERVICES:
-        body = ask(dev, host, path)
+        body = ask(dev, host, path, servers)
         answer = parse(body) if body else None
         if answer:
             return answer
@@ -157,24 +217,25 @@ class Providers:
         self.ask, self.clock, self.start = ask, clock, start
         self.known, self.due, self.busy = {}, {}, set()
 
-    def __call__(self, dev):
-        if dev not in self.busy and self.clock() >= self.due.get(dev, 0):
-            self.busy.add(dev)
-            self.start(lambda: self._refresh(dev))
+    def __call__(self, dev, servers=()):
+        key = (dev, tuple(servers))  # other DNS servers in UniFi: ask again at once
+        if key not in self.busy and self.clock() >= self.due.get(key, 0):
+            self.busy.add(key)
+            self.start(lambda: self._refresh(key))
         return self.known.get(dev)
 
-    def _refresh(self, dev):
+    def _refresh(self, key):
         answer = None
         try:
-            answer = self.ask(dev)
+            answer = self.ask(*key)
         finally:
             if answer:
-                self.known[dev] = answer  # a failure keeps the previous answer
-            self.due[dev] = self.clock() + (EVERY if answer else RETRY)
-            self.busy.discard(dev)
+                self.known[key[0]] = answer  # a failure keeps the previous answer
+            self.due[key] = self.clock() + (EVERY if answer else RETRY)
+            self.busy.discard(key)
 
 
-def add(payload, ports, providers, routed):
+def add(payload, ports, providers, routed, dns=None):
     """Put the provider of each WAN of `ports` in the inform. `routed`: the interfaces with a default route; a WAN
     behind a VLAN goes out through "<port>.<vlan>". A name set by hand in the emulator's config is kept."""
     for port in ports:
@@ -182,7 +243,8 @@ def add(payload, ports, providers, routed):
         if str(port.get('type')).lower() != 'wan' or not real:
             continue
         dev = next((d for d in routed if d == real or d.startswith(real + '.')), None)
-        answer = providers(dev) if dev else None
+        servers = (dns or {}).get(port.get('ifname')) or (dns or {}).get('') or ()
+        answer = providers(dev, servers) if dev else None
         if answer:
             payload.setdefault('geo_info', {}).setdefault(str(port.get('name')), answer)
 

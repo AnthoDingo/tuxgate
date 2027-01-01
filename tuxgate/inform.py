@@ -63,7 +63,8 @@ def main():
             try:
                 isp.describe(payload, speedtest)
                 if providers:
-                    isp.add(payload, configured, providers, isp.default_devices())
+                    isp.add(payload, configured, providers, isp.default_devices(),
+                            isp.wan_dns(config.get('provisioned', 'system_cfg', fallback='')))
             except Exception as e:
                 log('internet line details failed: %s' % e)
         counters = dc.data.get('client_traffic')

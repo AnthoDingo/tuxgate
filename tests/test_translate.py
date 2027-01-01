@@ -1348,7 +1348,7 @@ class Setup(unittest.TestCase):
         cfg, emu = self.setup(wan2='wan1')
         self.assertEqual((cfg.wan, cfg.wan2, cfg.lan), ('eth4', 'eth6', 'eth0'))
         self.assertEqual(cfg.ports, {'eth0': 'lan0', 'eth4': 'wan0', 'eth6': 'wan1'})
-        self.assertIn('device = UXGA6AA\ndevice_display = Gateway Fiber\nfirmware = 6.1.14.37529\nports = ', emu)
+        self.assertIn('device = UXGA6AA\ndevice_display = Gateway Fiber\nfirmware = 6.0.19.36570\nports = ', emu)
         ports = json.loads(re.search(r'^ports = (.*)$', emu, re.M).group(1))
         self.assertEqual([(p['ifname'], p['realif']) for p in ports],
                          [('eth0', 'lan0'), ('eth4', 'wan0'), ('eth6', 'wan1')])

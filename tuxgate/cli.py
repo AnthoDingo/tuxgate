@@ -77,7 +77,7 @@ def set_mode(mode):
         f.write('\n'.join(lines) + '\n')
 
 
-FIBER_FIRMWARE = '6.1.14.37529'  # announced when the controller accepted the Gateway Fiber
+FIBER_FIRMWARE = '6.0.19.36570'  # the UXG-Fiber release in the firmware catalogue of UniFi Network 11.1.65
 
 
 def layout(lan, wan, wan2=''):

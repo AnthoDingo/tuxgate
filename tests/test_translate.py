@@ -4,6 +4,7 @@ import gzip
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -15,6 +16,7 @@ from unittest import mock
 from tuxgate import engine, firewall, geoip, ids, lan, net, pd, switch, wan
 
 FIXTURE = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-10.6.111.json')
+RECENT = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-recent.json')
 LIVE = net.live  # la vraie fonction : Base.setUp la remplace pendant les tests
 
 
@@ -1122,6 +1124,100 @@ class UnicastRoutes(Base):
     def test_a_route_in_the_main_table_is_kept(self):
         routes, _ = self.routes({'destination': '10.2.0.0/24', 'table': 254, 'nexthops': [{'gateway': '192.168.1.60'}]})
         self.assertEqual(routes, [['10.2.0.0/24', 'via', '192.168.1.60', 'metric', '1']])
+
+
+class RecentController(unittest.TestCase):
+    """A configuration exported by a recent gateway (anonymised): WireGuard, policy routing, recent route format,
+    ALL_* lists, trigger tags. Nothing here may be weakened to make a test pass: a refusal is a finding."""
+
+    PORTS = {'eth0': 'lan0', 'eth1': 'lan1', 'eth2': 'lan2', 'eth3': 'lan3', 'eth4': 'lan4',
+             'eth5': 'wan1', 'eth6': 'wan0'}
+
+    def setUp(self):
+        with open(RECENT) as f:
+            self.d = json.load(f)
+        p = mock.patch.object(net, 'live', return_value={'wan0': {'v4': ['203.0.113.2/24'], 'v6': []},
+                                                         'wan1': {'v4': ['203.0.113.9/24'], 'v6': []}})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def plan(self, geoip_on=False, database='/nonexistent/geoip.csv'):
+        self.d['udapi']['services']['geoipFiltering']['enabled'] = geoip_on
+        return engine.Plan(json.dumps(self.d), config(ports=self.PORTS, wan='eth6', geoip_database=database))
+
+    def test_fixture_is_anonymised(self):
+        with open(RECENT) as f:
+            text = f.read()
+        for m in re.finditer(r'(?<![\d.])(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}(?![\d.])', text):
+            a, b = int(m.group(1)), int(m.group(2))
+            self.assertTrue(a in (0, 10, 127, 255) or 224 <= a <= 239 or (a, b) == (203, 0),
+                            'real-looking address %s' % m.group(0))
+        for m in re.finditer(r'[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}', text):
+            if all(len(g) <= 2 for g in m.group(0).split(':')):
+                continue  # a MAC address, or a time
+            self.assertRegex(m.group(0), r'^(2001:db8|fe80|ff0|::)', 'real-looking address %s' % m.group(0))
+
+        self.assertEqual(set(re.findall(r'(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}', text)) - {'02:00:00:00:00:01'},
+                         set())
+
+        def check(x, key=''):
+            if isinstance(x, dict):
+                for k, v in x.items():
+                    check(v, k)
+            elif isinstance(x, list):
+                for v in x:
+                    check(v, key)
+            elif isinstance(x, str) and re.search(r'(?i)key|secret|psk|pass|token|private', key):
+                self.assertTrue(x in ('', 'REDACTED') or re.fullmatch(r'[A-Za-z0-9+/]{43}=', x), key)
+        check(self.d)
+
+    def test_it_translates_and_keeps_its_warnings(self):
+        plan = self.plan()
+        self.assertIn('table inet tuxgate', plan.nft)
+        for known in ('IPsec', 'Teleport', 'firewall/mangle'):
+            self.assertTrue(any(known in w for w in plan.warnings), known)
+        # host records without an address (the gateway itself) are skipped, the others kept
+        self.assertTrue(any('enregistrement DNS' in w for w in plan.warnings))
+        self.assertIn('host-record=host1.lan,10.0.2.117', plan.dnsmasq)
+
+    def test_wireguard(self):
+        plan = self.plan()
+        links = {x['name']: x for x in plan.links if x['kind'] == 'wireguard'}
+        self.assertEqual(set(links), {'wgsrv1', 'wgsrv2', 'wgclt2'})  # client 1 is disabled
+        self.assertEqual(links['wgsrv1']['addrs'], ['10.0.8.1/24'])
+        self.assertTrue(links['wgclt2']['client'])
+        self.assertIn('AllowedIPs = 0.0.0.0/0', links['wgclt2']['conf'])
+        self.assertIn('PresharedKey', links['wgclt2']['conf'])
+        self.assertIn('elements = { 51820, 51821 }', plan.nft)
+
+    def test_policy_routing_through_the_vpn_client(self):
+        plan = self.plan()
+        self.assertEqual(plan.policy['tables'], {178: {'dev': 'wgclt2', 'strict': True}})
+        [line] = [x.strip() for x in plan.nft.splitlines() if 'comment "id 10001"' in x]
+        self.assertIn('@s4_trafficroute_net4_2', line)
+        self.assertIn('meta mark set 0x7e0000b2', line)
+
+    def test_policy_routing_refuses_a_vpn_that_is_not_running(self):
+        self.d['udapi']['vpn/wireguard/clients'][0]['enabled'] = False  # wgclt2 carries table 178
+        with self.assertRaises(firewall.Refused):
+            self.plan()
+
+    def test_recent_route_format(self):
+        plan = self.plan()
+        self.assertEqual(plan.routes, [['-6', '2001:db8:6::/64', 'via', 'fe80::7e7:8fd8:22b:ab21', 'dev', 'br0',
+                                        'metric', '10']])
+        self.assertTrue(any('table 202' in w for w in plan.warnings))
+        self.assertTrue(any('vti64 is not managed' in w for w in plan.warnings))
+
+    def test_country_filtering_needs_its_database(self):
+        with self.assertRaisesRegex(ValueError, 'database cannot be read'):
+            self.plan(geoip_on=True)
+        self.plan(geoip_on=False)
+
+    def test_all_lists_and_trigger_tags_are_translated(self):
+        plan = self.plan()
+        self.assertFalse([w for w in plan.warnings if 'triggerTag' in w or 'ALL_' in w], plan.warnings)
+        self.assertGreater(len(plan.nft.splitlines()), 300)
 
 
 class Injection(Base):

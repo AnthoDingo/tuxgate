@@ -123,9 +123,19 @@ filtrant vers lequel les requêtes DNS des clients (port 53) sont redirigées. L
 Filtre familial : la catégorie `FAMILY` d'UniFi est approchée avec le résolveur familial de Cloudflare (`1.1.1.3`,
 logiciels malveillants et contenu pour adultes). Les requêtes DNS des clients filtrés partent alors chez Cloudflare,
 sauf les noms locaux et les domaines autorisés dans UniFi. Le classement diffère de celui d'Ubiquiti et SafeSearch
-n'est pas imposé. Les autres catégories de contenu (blocage de publicités...) ne sont pas disponibles : une
-configuration qui les utilise est refusée, de même que les règles de blocage d'applications, qui demandent le moteur DPI
-d'Ubiquiti.
+n'est pas imposé.
+
+Autres catégories : `ADULT`, `PORNOGRAPHY`, `GAMBLING` et `SOCIAL_NETWORKS` (listes de
+[StevenBlack/hosts](https://github.com/StevenBlack/hosts)), `ADVERTISEMENT` et `PHISHING` (listes de
+[The Block List Project](https://github.com/blocklistproject/Lists)) sont bloquées par nom de domaine, avec des listes
+publiques qui diffèrent du classement d'Ubiquiti. Rien à préparer : une liste est téléchargée à la première utilisation
+de sa catégorie, puis renouvelée chaque semaine. Une liste impossible à télécharger fait refuser la configuration
+(réessayée toutes les 10 minutes). Les grandes listes consomment de la mémoire. Toute autre catégorie fait refuser la
+configuration : retirez-la dans UniFi.
+
+**Limite :** UniFi Network 11.1.69 n'a pas été vu envoyer le moindre filtrage de contenu (catégories ou domaines
+bloqués) à la passerelle émulée : une règle définie dans UniFi peut alors rester sans effet, sans avertissement.
+Vérifiez avec `sudo tuxgate plan`, qui affiche « DNS filtering » quand les règles arrivent.
 
 IPv6 sur les réseaux locaux : adresses statiques, et annonces de routeur (mode `ra-only`) émises par dnsmasq pour
 le /64 présent sur l'interface, avec les serveurs DNS IPv6 du serveur DHCP. Ce préfixe peut venir d'une délégation de préfixe (voir plus bas). tuxgate ne retire
@@ -181,7 +191,7 @@ n'est jamais modifié, et si networkd ne tourne pas ou ne gère pas le WAN, rien
   (DNAT/SNAT vers une adresse unique, seulement pour les règles `v6only`) sont appliqués ; une passerelle de
   l'autre famille d'adresses fait omettre la route.
 - Le blocage par l'IDS/IPS, les files de priorité (règles de QoS), le portail invité, le filtrage par application ou par
-  catégorie de contenu.
+  catégorie de contenu autre que celles citées plus haut.
 - Les invités n'ont pas Internet tant que `[guest] authorized` vaut `none`.
 - Les mots de passe et comptes SSH envoyés par UniFi sont ignorés volontairement.
 

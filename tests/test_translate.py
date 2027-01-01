@@ -14,7 +14,7 @@ import unittest
 from ipaddress import ip_network
 from unittest import mock
 
-from tuxgate import cli, engine, firewall, geoip, ids, lan, net, pd, ports, presence, qos, switch, traffic, wan, wanif
+from tuxgate import categories, cli, engine, firewall, geoip, ids, lan, net, pd, ports, presence, qos, switch, traffic, wan, wanif
 from tuxgate import config as tg_config
 
 FIXTURE = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-10.6.111.json')
@@ -497,6 +497,66 @@ class DomainBlocking(Base):
         plan = self.filtering(categories=['FAMILY'], includedDomains=[], excludedDomains=[])
         self.assertIn('server=1.1.1.3', plan.dnsfilter[0]['conf'].splitlines())
         self.assertIn('redirect to :1053', plan.nft)
+
+
+class Categories(Base):
+    LIST = ('# comment\n127.0.0.1 localhost\n0.0.0.0 0.0.0.0\n'
+            + ''.join('0.0.0.0 site%d.example\n' % i for i in range(600))
+            + '0.0.0.0 bad/name.example\n0.0.0.0 x.example # trailing\n').encode()
+
+    def setUp(self):
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        self.urls = []
+        p = mock.patch.object(categories.urllib.request, 'urlopen', self.urlopen)
+        p.start()
+        self.addCleanup(p.stop)
+        self.data = self.LIST
+
+    def urlopen(self, url, timeout):
+        self.urls.append(url)
+        if self.data is None:
+            raise OSError('no network')
+        return io.BytesIO(self.data)
+
+    def filtering(self, *chosen, **condition):
+        cond = dict({'includedDomains': [], 'excludedDomains': ['site1.example'], 'categories': list(chosen)},
+                    **condition)
+        self.u['services']['utm'] = {'enabled': True, 'dnsResolvRules': [
+            {'sourceCIDRs': [], 'sourceMACs': [], 'sourceInterfaces': ['br0'], 'blockConditions': [cond]}]}
+        return self.plan(path_in_state=lambda n: os.path.join(self.dir, n))
+
+    def test_a_listed_category_is_blocked_and_cached(self):
+        plan = self.filtering('GAMBLING')
+        conf = plan.dnsfilter[0]['conf'].splitlines()
+        for line in ('address=/site0.example/#', 'address=/x.example/#'):
+            self.assertIn(line, conf)
+        for name in ('localhost', 'bad/name.example', '0.0.0.0', 'site1.example'):  # the last one is allowed
+            self.assertNotIn('address=/%s/#' % name, conf)
+        self.assertTrue([w for w in plan.warnings if 'GAMBLING' in w])
+        self.filtering('GAMBLING')
+        self.assertEqual(self.urls, [categories.URLS['GAMBLING']])
+
+    def test_a_list_that_cannot_be_had_refuses_the_configuration(self):
+        for data in (None, b'<html>not found</html>'):
+            self.data = data
+            with self.subTest(data=data), self.assertRaises(geoip.Unavailable):
+                self.filtering('PHISHING')
+
+    def test_old_lists_are_renewed_and_kept_on_failure(self):
+        self.filtering('GAMBLING')
+        path = os.path.join(self.dir, 'categories', 'GAMBLING.txt')
+        self.assertFalse(categories.refresh(os.path.dirname(path)))
+        self.assertEqual(len(self.urls), 1)
+        os.utime(path, (0, 0))
+        self.data = None
+        with mock.patch('builtins.print'):
+            self.assertFalse(categories.refresh(os.path.dirname(path)))
+        self.assertTrue(os.path.getsize(path))
+        self.data = self.LIST + b'0.0.0.0 new.example\n'
+        self.assertTrue(categories.refresh(os.path.dirname(path)))
 
 
 class DistroResolver(unittest.TestCase):

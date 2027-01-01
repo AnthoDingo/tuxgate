@@ -118,9 +118,18 @@ the clients' DNS queries (port 53) are redirected. Encrypted DNS (DoH, DoT) bypa
 
 Family filter: UniFi's `FAMILY` category is approximated with Cloudflare's family resolver (`1.1.1.3`, malware and adult
 content). The filtered clients' DNS queries then go to Cloudflare, except local names and the domains allowed in UniFi.
-The classification differs from Ubiquiti's and SafeSearch is not enforced. The other content categories (ad
-blocking...) are not available: a configuration using them is refused, as are application blocking rules, which need
-Ubiquiti's DPI engine.
+The classification differs from Ubiquiti's and SafeSearch is not enforced.
+
+Other categories: `ADULT`, `PORNOGRAPHY`, `GAMBLING` and `SOCIAL_NETWORKS` (lists of
+[StevenBlack/hosts](https://github.com/StevenBlack/hosts)), `ADVERTISEMENT` and `PHISHING` (lists of
+[The Block List Project](https://github.com/blocklistproject/Lists)) are blocked by name, with public lists that differ
+from Ubiquiti's classification. Nothing to set up: a list is downloaded when its category is first used, then renewed
+weekly. A list that cannot be downloaded rejects the configuration (retried every 10 minutes). Large lists take memory.
+Any other category rejects the configuration: remove it in UniFi.
+
+**Limitation:** UniFi Network 11.1.69 has not been seen sending any content filtering (categories or blocked domains)
+to the emulated gateway: a rule set in UniFi may then have no effect, without a warning. Check with `sudo tuxgate plan`,
+which lists "DNS filtering" when the rules arrive.
 
 IPv6 on local networks: static addresses, and router advertisements (`ra-only` mode) sent by dnsmasq for the /64
 present on the interface, together with the IPv6 DNS servers of the DHCP server. That prefix may come from a prefix delegation (see below). tuxgate never removes an address it did not add
@@ -168,7 +177,7 @@ nothing is written and the failure is reported. `tuxgate restore` removes these 
 - **IPv6** beyond the above: DHCPv6, the router-advertisement modes other than `ra-only`, delegated prefixes
   other than a /64 per local network. Static IPv6 routes and IPv6 NAT (DNAT/SNAT to a single
   address, only for rules marked `v6only`) are applied; a gateway of the other IP family skips the route.
-- Blocking by the IDS/IPS, traffic priority queues (QoS rules), guest portal, filtering by application or content category.
+- Blocking by the IDS/IPS, traffic priority queues (QoS rules), guest portal, filtering by application, content categories other than those listed above.
 - Guests have no Internet access as long as `[guest] authorized` is `none`.
 - Passwords and SSH accounts sent by UniFi are deliberately ignored.
 

@@ -65,7 +65,8 @@ class Plan:
             for key in ('v6', 'all6') if link.get('addrs6') else ():  # added to the ones already present
                 entry[key] = sorted(set(entry.get(key, [])) | set(link['addrs6']))
         self.policy = pbr.wanted(udapi, cfg, self.links, self.warnings)
-        self.dnsfilter = dnsfilter.wanted(udapi, self.ifmap, self.links, self.warnings)
+        self.dnsfilter = dnsfilter.wanted(udapi, self.ifmap, self.links, self.warnings,
+                                          cfg.path_in_state('categories'))
         self.wan_devs = []
         for uid in sorted(wan.uids(udapi, cfg)):
             try:

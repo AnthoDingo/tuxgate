@@ -1,5 +1,5 @@
 [Unit]
-Description=tuxgate: update the country database (country filtering)
+Description=tuxgate: update the country database and category lists (filtering)
 Wants=network-online.target
 After=network-online.target tuxgate-apply.service
 ConditionPathExists=/etc/tuxgate/gw.conf

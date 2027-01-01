@@ -6,14 +6,14 @@ names keep working. One instance per rule, on its own port.
 
 UniFi's content categories come from Ubiquiti's cloud and cannot be reproduced. "FAMILY" is approximated: the
 instance passes the queries to Cloudflare's family resolver (malware and adult content), except the local and
-explicitly allowed names, which still go to the main dnsmasq. Any other category is refused, like any filtering rule
-tuxgate cannot enforce.
+explicitly allowed names, which still go to the main dnsmasq. A few other categories are blocked with public domain
+lists (categories.py). The rest is refused, like any filtering rule tuxgate cannot enforce.
 """
 import ipaddress
 import os
 import re
 
-from . import dns, firewall, net
+from . import categories, dns, firewall, geoip, net
 
 PORT = 1053
 SERVICE = 'tuxgate-dnsfilter@%d.service'
@@ -34,7 +34,9 @@ def _domain(value):
 
 
 def _under(name, domains):
-    return any(name == d or name.endswith('.' + d) for d in domains)
+    """Is name one of the `domains` (a set: category lists are large) or below one?"""
+    labels = name.split('.')
+    return any('.'.join(labels[i:]) in domains for i in range(len(labels)))
 
 
 def _upstreams(udapi, ifmap, links):
@@ -66,25 +68,30 @@ def _local_names(udapi, ifmap):
     return {n.lower() for n in names}
 
 
-def _rule(rule, ifmap, local):
-    """-> (sources [(nft match, devices)], blocked domains, exempted domains, family filter) or None if nothing
-    is filtered."""
+def _rule(rule, ifmap, local, directory):
+    """-> (sources [(nft match, devices)], blocked domains, exempted domains, family filter, listed categories)
+    or None if nothing is filtered."""
     if set(rule) - RULE_KEYS:
         raise ValueError('unknown settings: %s' % ', '.join(sorted(set(rule) - RULE_KEYS)))
-    blocked, exempted, family = set(), set(), False
+    blocked, exempted, family, listed = set(), set(), False, set()
     conditions = rule.get('blockConditions') or []
     if len(conditions) > 1:
         raise ValueError('several block conditions in one rule')
     for c in conditions:
         if set(c) - CONDITION_KEYS:
             raise ValueError('unknown settings: %s' % ', '.join(sorted(set(c) - CONDITION_KEYS)))
-        categories = [str(x) for x in c.get('categories') or []]
-        if set(categories) - {'FAMILY'}:
-            raise ValueError('content categories (%s) cannot be enforced here: remove them in UniFi, only FAMILY and '
-                             'blocked domains are supported' % ', '.join(x[:20] for x in categories if x != 'FAMILY'))
-        family = family or bool(categories)
+        chosen = {str(x) for x in c.get('categories') or []}
+        unknown = sorted(chosen - {'FAMILY'} - set(categories.URLS if directory else ()))
+        if unknown:
+            raise ValueError('content categories (%s) cannot be enforced here: remove them in UniFi, only FAMILY, %s '
+                             'and blocked domains are supported'
+                             % (', '.join(x[:20] for x in unknown), ', '.join(sorted(categories.URLS))))
+        family = family or 'FAMILY' in chosen
+        listed |= chosen - {'FAMILY'}
         blocked |= {_domain(d) for d in c.get('includedDomains') or []}
         exempted |= {_domain(d) for d in c.get('excludedDomains') or []}
+    for name in sorted(listed):
+        blocked |= categories.load(directory, name)
     if not blocked and not family:
         return None
     sources = []
@@ -101,7 +108,7 @@ def _rule(rule, ifmap, local):
         sources.append(('ether saddr ' + str(mac).lower(), local))
     if not sources:
         raise ValueError('a rule without any source')
-    return sources, blocked, exempted, family
+    return sources, blocked, exempted, family, sorted(listed)
 
 
 def _config(port, devs, upstreams, blocked, exempted, family=None):
@@ -124,14 +131,14 @@ def _config(port, devs, upstreams, blocked, exempted, family=None):
     return '\n'.join(out) + '\n'
 
 
-def wanted(udapi, ifmap, links, warnings):
+def wanted(udapi, ifmap, links, warnings, directory=None):
     """-> [{'port', 'matches': [nft], 'devs': [...], 'conf'}]. Raises firewall.Refused: never silently unfiltered."""
     utm = (udapi.get('services') or {}).get('utm') or {}
     if not utm.get('enabled') or not utm.get('dnsResolvRules'):
         return []
     local = sorted(x['name'] for x in links if x['kind'] == 'bridge' and x['addrs'])
     try:
-        rules = [r for r in (_rule(r, ifmap, local) for r in utm['dnsResolvRules']) if r]
+        rules = [r for r in (_rule(r, ifmap, local, directory) for r in utm['dnsResolvRules']) if r]
         if len(rules) > 1:
             seen = set()
             for sources, *_ in rules:
@@ -141,18 +148,23 @@ def wanted(udapi, ifmap, links, warnings):
         upstreams = _upstreams(udapi, ifmap, links) if rules else []
         if rules and not upstreams:
             raise ValueError('no DNS server to pass the allowed queries to')
+    except geoip.Unavailable:  # a list could not be downloaded: refused, and retried later
+        raise
     except (KeyError, TypeError, ValueError, AttributeError) as e:
         raise firewall.Refused('DNS filtering: %s' % (e if isinstance(e, ValueError) else 'unreadable rules'))
     out = []
     subnets = sorted({str(ipaddress.ip_interface(a).network) for x in links if x['name'] in local
                       for a in x['addrs']})
-    for n, (sources, blocked, exempted, family) in enumerate(rules):
+    for n, (sources, blocked, exempted, family, listed) in enumerate(rules):
         devs = sorted({d for _, ds in sources for d in ds})
         matches = [' '.join(['iifname { %s }' % ', '.join('"%s"' % d for d in ds)] + ([match] if match else []))
                    for match, ds in sources]
         out.append({'port': PORT + n, 'matches': matches, 'devs': devs,
                     'conf': _config(PORT + n, devs, upstreams, blocked, exempted,
                                     (_local_names(udapi, ifmap), subnets) if family else None)})
+        if listed:
+            warnings.append('DNS filtering on %s: %s approximated with public lists, not Ubiquiti\'s classification'
+                            % (', '.join(devs), ', '.join(listed)))
         if family:
             warnings.append('DNS filtering on %s: the FAMILY category is approximated, their DNS queries go to '
                             'Cloudflare\'s family resolver (no SafeSearch)' % ', '.join(devs))

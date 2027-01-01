@@ -43,7 +43,8 @@ le pare-feu UniFi bloque tout ce qui arrive d'Internet.
 
 ## Ce qui est appliqué
 
-Réseaux et VLAN, DHCP, baux fixes, DNS local, routes statiques IPv4, pare-feu (groupes, états, ICMP, MAC,
+Réseaux et VLAN, DHCP (avec les options personnalisées, le démarrage PXE et la vérification de conflit : une valeur
+qui ne peut pas être contrôlée strictement est ignorée avec un avertissement), baux fixes, DNS local, routes statiques IPv4, pare-feu (groupes, états, ICMP, MAC,
 plages, jokers d'interface comme `wgsrv+`), règles de trafic par réseau, redirections de ports, NAT, serveurs
 et clients VPN WireGuard.
 

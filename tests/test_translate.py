@@ -806,6 +806,71 @@ class Ipv6(Base):
         self.assertEqual((state['sysctl'], state['addrs6']), ({}, {}))
 
 
+class DhcpOptions(Base):
+    """Custom DHCP options, PXE boot and conflict checking. Shapes taken from a real UniFi gateway."""
+
+    def servers(self):
+        return [s for s in self.u['services']['dhcpServers'] if s.get('ipVersion', 'v4') == 'v4' and s.get('enabled')]
+
+    def server(self, **extra):
+        s = self.servers()[0]
+        s.update(extra)
+        return s
+
+    def conf(self):
+        return self.plan().dnsmasq
+
+    def test_options_and_pxe(self):
+        self.server(options=[{'optionNumber': 150, 'value': '192.0.2.10'}, {'optionNumber': 66, 'value': '192.0.2.11'}],
+                    dhcpBoot={'filename': 'SMSBoot\\x64\\wdsmgfw.efi', 'serverIP': '192.0.2.12'})
+        plan = self.plan()
+        tag = next(l for l in plan.dnsmasq.splitlines() if l.startswith('dhcp-range=set:')).split(',')[0][len('dhcp-range=set:'):]
+        self.assertIn('\ndhcp-option-force=tag:%s,150,192.0.2.10\n' % tag, plan.dnsmasq)  # forced, as UniFi does
+        self.assertIn('\ndhcp-option=tag:%s,66,192.0.2.11\n' % tag, plan.dnsmasq)
+        self.assertIn('\ndhcp-boot=tag:%s,SMSBoot\\x64\\wdsmgfw.efi,,192.0.2.12\n' % tag, plan.dnsmasq)
+        self.assertFalse(any('options ignorées' in w and 'dhcpBoot' in w for w in plan.warnings))
+
+    def test_unsafe_or_reserved_options_are_skipped(self):
+        bad = [{'optionNumber': 6, 'value': '192.0.2.1'},  # DNS: already set by tuxgate
+               {'optionNumber': 77, 'value': '192.0.2.1\ndhcp-script=/tmp/x'},
+               {'optionNumber': 78, 'value': 'a b'}, {'optionNumber': 300, 'value': '1'},
+               {'optionNumber': 'x', 'value': '1'}, {'value': '1'}]
+        self.server(options=bad + [{'optionNumber': 79, 'value': '192.0.2.5'}])
+        plan = self.plan()
+        self.assertIn(',79,192.0.2.5\n', plan.dnsmasq)
+        for line in plan.dnsmasq.splitlines():
+            self.assertFalse(line.startswith('dhcp-script'), line)
+        for n in (',6,192.0.2.1', ',77,', ',78,', ',300,'):
+            self.assertNotIn(n, plan.dnsmasq)
+        self.assertEqual(sum('custom option skipped' in w for w in plan.warnings), 6)
+
+    def test_bad_boot_file_is_skipped(self):
+        for boot in ({'filename': 'a,b'}, {'filename': 'x\nfoo'}, {'filename': 'ok.efi', 'serverIP': 'pas-une-ip'},
+                     {'serverIP': '192.0.2.1'}):
+            with self.subTest(boot):
+                self.setUp()
+                self.server(dhcpBoot=boot)
+                plan = self.plan()
+                self.assertNotIn('dhcp-boot', plan.dnsmasq)
+                self.assertTrue(any('PXE boot skipped' in w for w in plan.warnings))
+        self.setUp()
+        self.server(dhcpBoot={'filename': 'pxelinux.0'})  # no server: dnsmasq answers with itself
+        self.assertRegex(self.conf(), r'\ndhcp-boot=tag:\w+,pxelinux\.0\n')
+
+    def test_conflict_checking(self):
+        self.assertNotIn('no-ping', self.conf())  # the default is to check
+        for s in self.servers():
+            s['conflictChecking'] = True
+        self.assertNotIn('no-ping', self.conf())
+        for s in self.servers():
+            s['conflictChecking'] = False
+        self.assertIn('\nno-ping\n', self.conf())
+        self.servers()[0]['conflictChecking'] = True  # mixed: dnsmasq's setting is global, so it stays on
+        plan = self.plan()
+        self.assertNotIn('no-ping', plan.dnsmasq)
+        self.assertTrue(any('conflict checking' in w for w in plan.warnings))
+
+
 class Injection(Base):
     """Les textes viennent du réseau et finissent dans des fichiers lus par root."""
 

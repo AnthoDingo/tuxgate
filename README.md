@@ -43,7 +43,8 @@ everything coming from the Internet.
 
 ## What is applied
 
-Networks and VLANs, DHCP, fixed leases, local DNS, IPv4 static routes, firewall (groups, states, ICMP, MAC,
+Networks and VLANs, DHCP (including custom options, PXE boot and conflict checking: a value that cannot be checked
+strictly is skipped with a warning), fixed leases, local DNS, IPv4 static routes, firewall (groups, states, ICMP, MAC,
 ranges, interface wildcards such as `wgsrv+`), per-network traffic rules, port forwarding, NAT, WireGuard VPN
 servers and clients.
 

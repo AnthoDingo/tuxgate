@@ -5,7 +5,11 @@ import re
 HOST = re.compile(r'^(?=.{1,253}$)[A-Za-z0-9_]([A-Za-z0-9_-]{0,62})(\.[A-Za-z0-9_]([A-Za-z0-9_-]{0,62}))*$')
 MAC = re.compile(r'(?i)^[0-9a-f]{2}(:[0-9a-f]{2}){5}')
 DHCP_KEYS = {'enabled', 'interfaces', 'name', 'leaseTime', 'ipVersion', 'rangeStart', 'rangeStop', 'staticLeases',
-             'dnsServers', 'gatewayAddress', 'domain', 'ipv4Netmask'}
+             'dnsServers', 'gatewayAddress', 'domain', 'ipv4Netmask', 'conflictChecking', 'dhcpBoot', 'options'}
+# Options tuxgate or dnsmasq already manage (mask, router, DNS, domain, lease times, message type...): never overridden
+RESERVED_OPTIONS = {0, 1, 3, 6, 15, 50, 51, 53, 54, 55, 58, 59, 61, 255}
+OPTION_TEXT = re.compile(r'[A-Za-z0-9._:/-]{1,128}')
+BOOT_FILE = re.compile(r'[A-Za-z0-9._\\/-]{1,128}')  # backslashes appear in Windows PXE paths; no space or comma
 # Serveur IPv6 : seules les annonces de routeur seules (« ra-only ») sont traduites, avec le préfixe de 64 bits
 # présent sur l'interface (« constructor ») : il peut venir d'une délégation de préfixe gérée par le système
 V6_KEYS = {'enabled', 'interfaces', 'name', 'leaseTime', 'ipVersion', 'rangeStart', 'dnsServers',
@@ -14,6 +18,34 @@ V6_KEYS = {'enabled', 'interfaces', 'name', 'leaseTime', 'ipVersion', 'rangeStar
 
 def ip4(v):
     return str(ipaddress.IPv4Address(v))
+
+
+def _custom_options(s, tag, label, body, warnings):
+    """DHCP options set by hand in UniFi, and the PXE boot file. A value we cannot check strictly is skipped."""
+    for o in s.get('options') or []:
+        try:
+            num = int(o['optionNumber'])
+            parts = str(o['value']).split(',')
+            if not 1 <= num <= 254 or num in RESERVED_OPTIONS:
+                raise ValueError('option %d not allowed' % num)
+            for p in parts:
+                if not OPTION_TEXT.fullmatch(p):
+                    raise ValueError('option %d: invalid value' % num)
+            # the gateway forces option 150 (Cisco TFTP) because clients do not ask for it; the others go by request
+            body.append('dhcp-option%s=tag:%s,%d,%s' % ('-force' if num == 150 else '', tag, num, ','.join(parts)))
+        except (KeyError, TypeError, ValueError) as e:
+            warnings.append('DHCP %s: custom option skipped (%s)' % (label, str(e)[:40] if isinstance(e, ValueError)
+                                                                      else e.__class__.__name__))
+    boot = s.get('dhcpBoot')
+    if boot:
+        try:
+            if not BOOT_FILE.fullmatch(str(boot['filename'])):
+                raise ValueError('file name')
+            server = ',,' + ip4(boot['serverIP']) if boot.get('serverIP') else ''
+            body.append('dhcp-boot=tag:%s,%s%s' % (tag, boot['filename'], server))
+        except (KeyError, TypeError, ValueError) as e:
+            warnings.append('DHCP %s: PXE boot skipped (%s)' % (label, str(e)[:40] if isinstance(e, ValueError)
+                                                                else e.__class__.__name__))
 
 
 def host(v):
@@ -92,6 +124,7 @@ def render(udapi, ifmap, lease_file, warnings, ipv6=True):
     else:
         body.append('port=0')
 
+    checks = []  # conflictChecking of every IPv4 server
     for s in svc.get('dhcpServers') or []:
         if not s.get('enabled'):
             continue
@@ -119,6 +152,8 @@ def render(udapi, ifmap, lease_file, warnings, ipv6=True):
                 body.append('dhcp-option=tag:%s,option:dns-server,%s' % (tag, ','.join(map(ip4, s['dnsServers']))))
             if s.get('domain'):
                 body.append('dhcp-option=tag:%s,option:domain-name,%s' % (tag, host(s['domain'])))
+            _custom_options(s, tag, label, body, warnings)
+        checks.append(s.get('conflictChecking', True))
         for lease in s.get('staticLeases') or []:
             mac = str(lease.get('id'))
             if mac == '00:00:00:00:00:00':  # entrée fictive du contrôleur
@@ -127,6 +162,10 @@ def render(udapi, ifmap, lease_file, warnings, ipv6=True):
                 warnings.append('bail fixe ignoré : %r' % mac[:40])
                 continue
             body.append('dhcp-host=%s,%s' % (mac.lower(), ip4(lease['addresses'][0])))
+    if checks and not any(checks):
+        body.append('no-ping')  # dnsmasq checks an address is free before offering it; the setting is global
+    elif not all(checks):
+        warnings.append('DHCP: address conflict checking cannot be turned off for some networks only, left on')
     if not listen:
         return None
     return '\n'.join(out + ['interface=%s' % d for d in dict.fromkeys(listen)] + body) + '\n'

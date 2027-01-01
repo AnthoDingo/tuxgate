@@ -175,7 +175,11 @@ Bascule entre WAN : quand UniFi déclare plusieurs WAN, associez chacun dans `[p
 configure. En mode `apply`, tuxgate envoie des ping par chaque WAN et fait passer le trafic par le premier qui répond, dans
 l'ordre de priorité d'UniFi, au moyen de deux routes (`0.0.0.0/1` et `128.0.0.0/1`) qui laissent intactes celles
 du système. Un lien est déclaré hors service après 3 sondes en échec et rétabli après 5 réussies ; ces seuils
-diffèrent de ceux d'UniFi. La Gateway Lite émulée n'a qu'un port WAN : un contrôleur ne lui envoie pas de second
+diffèrent de ceux d'UniFi. Une sonde réussit quand un ping ou une requête DNS obtient une réponse. Le « Internet
+Verification Server » d'UniFi (réglages de la gateway, Advanced) est l'hôte interrogé par ping : un serveur choisi
+là est le seul utilisé, alors que celui par défaut, `ping.ui.com`, est doublé par `1.1.1.1`. « DNS Verification »
+donne les serveurs DNS et le domaine des requêtes, envoyées par chaque WAN ; les contrôleurs qui annoncent l'ancien
+format de firmware (la Gateway Fiber émulée annonce 6.0.19) ne l'envoient pas. La Gateway Lite émulée n'a qu'un port WAN : un contrôleur ne lui envoie pas de second
 WAN. `tuxgate setup --wan2 <interface>` présente à la place une Gateway Fiber (UXG-Fiber) : le WAN1 est `eth4`, le WAN2
 `eth5` (`[general] wan` et `wan2`, ainsi que `[ports]`, sont écrits pour vous ; une installation faite quand le WAN2
 était `eth6` doit relancer `tuxgate setup`). UniFi Network 11.1.69 l'adopte, puis configure `eth5` comme second WAN.

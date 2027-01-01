@@ -166,7 +166,11 @@ WAN failover: when UniFi lists several WANs, map each of them in `[ports]` (for 
 its own default route (different metrics), which tuxgate gives the WANs it configures. In `apply` mode tuxgate pings through
 every WAN and sends the traffic through the first healthy one, by UniFi priority, using two routes (`0.0.0.0/1`
 and `128.0.0.0/1`) that leave the system's routes untouched. A link goes down after 3 failed probes and comes back
-after 5 successful ones; these thresholds differ from UniFi's. The emulated Gateway Lite has a single WAN port, so
+after 5 successful ones; these thresholds differ from UniFi's. A probe succeeds when a ping or a DNS query gets an
+answer. The "Internet Verification Server" of UniFi (gateway settings, Advanced) is the host pinged: a server chosen
+there is the only one used, while the default one, `ping.ui.com`, is backed by `1.1.1.1`. "DNS Verification" gives
+the DNS servers and the domain of the queries, sent through each WAN; controllers that announce the older firmware
+format (the emulated Gateway Fiber announces 6.0.19) do not send it. The emulated Gateway Lite has a single WAN port, so
 a controller does not send a second WAN for it. `tuxgate setup --wan2 <interface>` presents instead the model of
 a Gateway Fiber (UXG-Fiber): WAN1 is `eth4`, WAN2 is `eth5` (`[general] wan` and `wan2`, and `[ports]` are written for
 you; an installation made when WAN2 was `eth6` must run `tuxgate setup` again). UniFi Network 11.1.69 adopts it and

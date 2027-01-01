@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -1868,8 +1869,41 @@ class WanFailover(Base):
     def test_priority_and_targets(self):
         plan = self.wan_plan()
         self.assertEqual([w['dev'] for w in plan.wans], ['fibre.832', 'backup'])  # the VPN is not a WAN port
-        self.assertEqual(plan.wans[0]['targets'], ['192.0.2.53', 'ping.ui.com'])
+        self.assertEqual(plan.wans[0]['targets'], ['1.1.1.1', 'ping.ui.com'])  # the default server: with a stand-in
+        self.assertEqual(plan.wans[0]['dns'], [['192.0.2.53', 'ui.com']])  # a DNS monitor is queried, not pinged
         self.assertIn('WAN failover, by priority: fibre.832, backup', plan.describe())
+
+    def monitors(self, *extra, dev='eth6.832'):
+        """Replace the monitors of one WAN's probe, as the controller does when a verification setting changes."""
+        self.u['sla/monitors']['monitors'] = [m for m in self.u['sla/monitors']['monitors']
+                                              if not m['id'].startswith(dev + '-')] + list(extra)
+        for policy in self.u['sla/policies']['policies']:
+            for probe in policy['probes']:
+                if probe['id'] == dev:
+                    probe['monitors'] = [m['id'] for m in extra]
+
+    def test_a_chosen_internet_verification_server_is_the_only_one_pinged(self):
+        self.monitors({'id': 'eth6.832-0', 'type': 'icmp', 'target': 'check.example.net'})
+        self.assertEqual(self.wan_plan().wans[0]['targets'], ['check.example.net'])  # no 1.1.1.1 to hide its failure
+        self.monitors({'id': 'eth6.832-0', 'type': 'icmp', 'target': '192.0.2.7'})
+        self.assertEqual(self.wan_plan().wans[0]['targets'], ['192.0.2.7'])
+        self.assertEqual(self.wan_plan().wans[1]['targets'], ['1.1.1.1', 'ping.ui.com'])  # the other WAN: unchanged
+
+    def test_dns_verification_servers_and_domain(self):
+        self.monitors({'id': 'eth6.832-0', 'type': 'icmp', 'target': 'ping.ui.com'},
+                      {'id': 'eth6.832-1', 'type': 'dns', 'target': '192.0.2.10', 'domain': 'example.org'},
+                      {'id': 'eth6.832-2', 'type': 'dns', 'target': '192.0.2.11', 'domain': 'example.org'})
+        self.assertEqual(self.wan_plan().wans[0]['dns'], [['192.0.2.10', 'example.org'], ['192.0.2.11', 'example.org']])
+        self.monitors({'id': 'eth6.832-1', 'type': 'dns', 'target': 'dns.example.net', 'domain': 'example.org'},
+                      {'id': 'eth6.832-2', 'type': 'dns', 'target': '192.0.2.11', 'domain': 'bad domain;'})
+        self.assertEqual(self.wan_plan().wans[0]['dns'], [])  # a name for a server, a bad domain: left out
+
+    def test_older_controllers_send_the_verification_server_inside_the_entry(self):
+        for e in self.u['services']['wanFailover']['wanInterfaces']:
+            e.pop('healthSLAModifier', None)
+            e['monitors'] = [{'id': 1, 'target': 'example.org'}, {'id': 2, 'target': 'example.org'}]
+        wans = self.wan_plan().wans
+        self.assertEqual([(w['targets'], w['dns']) for w in wans], [(['example.org'], []), (['example.org'], [])])
 
     def test_wans_are_never_configured(self):
         names = {x['name'] for x in self.wan_plan().links}
@@ -1950,6 +1984,75 @@ class WanFailover(Base):
         with mock.patch.object(net, 'run', fake_run):
             net.reconcile([], [], {}, lambda m: None)
         self.assertFalse([c for c in calls if c[:4] == ['ip', '-4', 'route', 'del']])
+
+    def test_a_dns_answer_keeps_a_link_up_when_the_pings_are_lost(self):
+        monitor = self.monitor()
+        self.dead.update(('wan0', 'backup'))  # no ping comes back
+        wans = [{'dev': 'wan0', 'targets': ['192.0.2.1'], 'dns': [['192.0.2.53', 'example.org']]},
+                {'dev': 'backup', 'targets': ['192.0.2.1'], 'dns': []}]
+        asked = []
+
+        def answers(dev, server, domain):
+            asked.append((dev, server, domain))
+            return dev == 'wan0'
+
+        with mock.patch.object(wan, 'dns_ok', answers):
+            for _ in range(wan.DOWN_AFTER):
+                self.calls.clear()
+                monitor.run(wans)
+        self.assertEqual(asked[0], ('wan0', '192.0.2.53', 'example.org'))
+        self.assertEqual(self.routed(), ['wan0', 'wan0'])  # wan0 stayed up, backup went down
+        self.assertEqual([a[0] for a in asked], ['wan0'] * wan.DOWN_AFTER)  # the link without a DNS check is not asked
+
+    @staticmethod
+    def dns_reply(query, rcode=0, answers=1, ident=None, flags=0x8000):
+        ident = struct.unpack('>H', query[:2])[0] if ident is None else ident
+        return struct.pack('>HHHHHH', ident, flags | rcode, 1, answers, 0, 0) + query[12:]
+
+    def ask_dns(self, reply, server='192.0.2.53', peer='192.0.2.53'):
+        sent = {}
+
+        class Socket:
+            def __init__(self, *a):
+                sent['opts'] = []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def setsockopt(self, level, name, value):
+                sent['opts'].append((level, name, value))
+
+            def settimeout(self, value):
+                sent['timeout'] = value
+
+            def sendto(self, data, addr):
+                sent['query'], sent['addr'] = data, addr
+
+            def recvfrom(self, size):
+                if isinstance(reply, Exception):
+                    raise reply
+                return reply(sent['query']), (peer, 53)
+
+        with mock.patch.object(wan.socket, 'socket', Socket):
+            return wan.dns_ok('wan0', server, 'example.org'), sent
+
+    def test_the_dns_query_goes_out_through_the_wan_and_the_answer_is_checked(self):
+        ok, sent = self.ask_dns(lambda q: self.dns_reply(q))
+        self.assertTrue(ok)
+        self.assertEqual(sent['addr'], ('192.0.2.53', 53))
+        self.assertIn((wan.socket.SOL_SOCKET, wan.socket.SO_BINDTODEVICE, b'wan0'), sent['opts'])
+        self.assertEqual(sent['query'][12:], b'\x07example\x03org\x00\x00\x01\x00\x01')  # an A query for the domain
+        for bad in (lambda q: self.dns_reply(q, ident=1 + struct.unpack('>H', q[:2])[0]),  # another question's answer
+                    lambda q: self.dns_reply(q, rcode=3),  # NXDOMAIN
+                    lambda q: self.dns_reply(q, answers=0),  # nothing resolved
+                    lambda q: self.dns_reply(q, flags=0),  # not a response
+                    lambda q: b'\x00', OSError('timed out')):
+            self.assertFalse(self.ask_dns(bad)[0])
+        self.assertFalse(self.ask_dns(lambda q: self.dns_reply(q), peer='192.0.2.99')[0])  # answered by someone else
+        self.assertFalse(wan.dns_ok('wan0', '192.0.2.53', 'a' * 64 + '.org'))  # a label too long is not even sent
 
 class WanInterfaces(unittest.TestCase):
     """The WANs that UniFi sets up as DHCP or with a fixed address are configured through systemd-networkd."""

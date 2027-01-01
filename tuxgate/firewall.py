@@ -82,11 +82,12 @@ def _comment(rule):
 
 
 class Firewall:
-    def __init__(self, udapi, cfg, ifmap, live, warnings, policy=None, upnp=None, clamp=None):
+    def __init__(self, udapi, cfg, ifmap, live, warnings, policy=None, upnp=None, clamp=None, dnsfilter=()):
         self.u, self.cfg, self.ifmap, self.live, self.warn = udapi, cfg, ifmap, live, warnings
         self.clamp = sorted(clamp or [])  # tunnel interfaces whose TCP MSS follows the path MTU
         self.policy = policy or {'rules': [], 'tables': {}}  # policy routing (see pbr.py)
         self.upnp = upnp   # {'wan': device}: chains miniupnpd fills (see lan.py)
+        self.dnsfilter = dnsfilter   # redirections to the filtering resolvers (see dnsfilter.py)
         self.ids = {}      # (préfixe, nom UniFi) -> identifiant nft
         self.sets = {}     # nom UniFi -> (type, {4: [...], 6: [...]} ou liste)
         self.dynamic = {}  # identifiant nft -> (genre, famille, interface Linux)
@@ -308,6 +309,9 @@ class Firewall:
                     for n in self.cfg.always_allow:
                         lines.append('%s saddr %s accept comment "safety always_allow"'
                                      % ('ip' if n.version == 4 else 'ip6', n))
+                    for f in self.dnsfilter:  # redirected queries must pass whatever the network's own rules
+                        lines += ['%s meta l4proto { 6, 17 } th dport %d ct status dnat accept' % (m, f['port'])
+                                  for m in f['matches']]
             for r in chain.get('rules') or []:
                 if not r.get('enabled', True):
                     continue
@@ -399,6 +403,8 @@ class Firewall:
         pre, post = self._nat()
         marks = self._marks()
         countries = geoip.wanted(self.u, self.ifmap)
+        pre[:0] = ['%s meta l4proto { 6, 17 } th dport 53 redirect to :%d' % (m, f['port'])
+                   for f in self.dnsfilter for m in f['matches']]
         if self.upnp:
             pre.append('iifname "%s" jump prerouting_miniupnpd' % self.upnp['wan'])  # after the port forwards
             post.insert(0, 'oifname "%s" jump postrouting_miniupnpd' % self.upnp['wan'])

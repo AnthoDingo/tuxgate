@@ -89,6 +89,11 @@ not understand, such as an mDNS service filter, leaves that service off with a w
 Smart Queues: the download and upload rates set in UniFi for a WAN are enforced with `htb` and `fq_codel`, which
 keeps latency low while the link is busy (download goes through an `ifb` device). Shaping costs CPU.
 
+Domain blocking: the domains blocked in UniFi for a network or a device are enforced by a filtering `dnsmasq` to which
+the clients' DNS queries (port 53) are redirected. Encrypted DNS (DoH, DoT) bypasses it. Content categories (family,
+ad blocking...) come from Ubiquiti's cloud and are not available: a configuration using them is refused, as are
+application blocking rules, which need Ubiquiti's DPI engine.
+
 IPv6 on local networks: static addresses, and router advertisements (`ra-only` mode) sent by dnsmasq for the /64
 present on the interface, together with the IPv6 DNS servers of the DHCP server. That prefix may come from a prefix delegation (see below). tuxgate never removes an address it did not add
 itself. Turning IPv6
@@ -124,7 +129,7 @@ nothing is written and the failure is reported. `tuxgate restore` removes these 
 - **IPv6** beyond the above: DHCPv6, the router-advertisement modes other than `ra-only`, delegated prefixes
   other than a /64 per local network. Static IPv6 routes and IPv6 NAT (DNAT/SNAT to a single
   address, only for rules marked `v6only`) are applied; a gateway of the other IP family skips the route.
-- Blocking by the IDS/IPS, traffic priority queues (QoS rules), guest portal, filtering by application or domain.
+- Blocking by the IDS/IPS, traffic priority queues (QoS rules), guest portal, filtering by application or content category.
 - Guests have no Internet access as long as `[guest] authorized` is `none`.
 - Passwords and SSH accounts sent by UniFi are deliberately ignored.
 

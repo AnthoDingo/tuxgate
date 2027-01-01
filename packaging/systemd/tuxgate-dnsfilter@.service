@@ -1,0 +1,9 @@
+[Unit]
+Description=tuxgate: filtering DNS resolver %i (blocked domains)
+After=network.target tuxgate-dnsmasq.service
+ConditionPathExists=/var/lib/tuxgate/dnsfilter-%i.conf
+
+[Service]
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/var/lib/tuxgate/dnsfilter-%i.conf --pid-file=
+Restart=on-failure
+RestartSec=5

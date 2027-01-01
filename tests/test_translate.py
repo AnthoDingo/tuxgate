@@ -417,6 +417,46 @@ class GatewayNames(Base):
         self.assertEqual(sum('DNS record skipped' in w for w in plan.warnings), 2)
 
 
+class DomainBlocking(Base):
+    """The shape a real UniFi gateway sends in services/utm when a domain is blocked."""
+
+    def filtering(self, rule=None, **condition):
+        cond = dict({'includedDomains': ['exemple.com'], 'excludedDomains': ['ok.exemple.com', 'ui.com'],
+                     'categories': [], 'logging': True}, **condition)
+        self.u['services']['utm'] = {'enabled': True, 'dnsResolvRules': [dict(
+            {'sourceCIDRs': [], 'sourceMACs': [], 'sourceInterfaces': ['br0'], 'blockConditions': [cond]},
+            **(rule or {}))]}
+        return self.plan()
+
+    def test_redirects_to_a_filtering_resolver(self):
+        plan = self.filtering()
+        conf = plan.dnsfilter[0]['conf']
+        for line in ('port=1053', 'interface=br0', 'server=192.168.1.1', 'address=/exemple.com/#',
+                     'server=/ok.exemple.com/192.168.1.1'):
+            self.assertIn('\n%s\n' % line, conf)
+        self.assertNotIn('ui.com/', conf)
+        self.assertIn('iifname { "br0" } meta l4proto { 6, 17 } th dport 53 redirect to :1053', plan.nft)
+        self.assertIn('th dport 1053 ct status dnat accept', plan.nft)
+        self.assertIn('DNS filtering (blocked domains) on: br0', plan.describe())
+
+    def test_a_single_device(self):
+        plan = self.filtering({'sourceInterfaces': [], 'sourceMACs': ['02:00:00:00:00:01']})
+        self.assertIn('ether saddr 02:00:00:00:00:01 meta l4proto { 6, 17 } th dport 53 redirect', plan.nft)
+
+    def test_nothing_without_rules(self):
+        self.u['services']['utm'] = {'enabled': True, 'eventType': 'alert'}
+        self.assertNotIn('dport 53 redirect to :1053', self.plan().nft)
+
+    def test_what_cannot_be_enforced_is_refused(self):
+        for rule, condition in ((None, {'categories': ['FAMILY']}), (None, {'includedDomains': ['a/b']}),
+                                (None, {'newSetting': 1}), ({'sourceInterfaces': []}, {}),
+                                ({'sourceInterfaces': ['eth1']}, {}), ({'sourceMACs': ['x']}, {})):
+            with self.subTest(rule=rule, **condition):
+                self.setUp()
+                with self.assertRaises(firewall.Refused):
+                    self.filtering(rule, **condition)
+
+
 class Rules(Base):
     def test_known_rules(self):
         nft = self.plan().nft

@@ -95,6 +95,12 @@ Smart Queues : les débits descendant et montant réglés dans UniFi pour un WAN
 qui garde une latence basse quand la ligne est chargée (le trafic descendant passe par une interface `ifb`). La mise en
 forme du trafic consomme du processeur.
 
+Blocage de domaines : les domaines bloqués dans UniFi pour un réseau ou un appareil sont appliqués par un `dnsmasq`
+filtrant vers lequel les requêtes DNS des clients (port 53) sont redirigées. Le DNS chiffré (DoH, DoT) le contourne. Les
+catégories de contenu (famille, blocage de publicités...) viennent du cloud d'Ubiquiti et ne sont pas disponibles : une
+configuration qui les utilise est refusée, de même que les règles de blocage d'applications, qui demandent le moteur DPI
+d'Ubiquiti.
+
 IPv6 sur les réseaux locaux : adresses statiques, et annonces de routeur (mode `ra-only`) émises par dnsmasq pour
 le /64 présent sur l'interface, avec les serveurs DNS IPv6 du serveur DHCP. Ce préfixe peut venir d'une délégation de préfixe (voir plus bas). tuxgate ne retire
 jamais une adresse qu'il n'a pas ajoutée lui-même.
@@ -134,7 +140,7 @@ n'est jamais modifié, et si networkd ne tourne pas ou ne gère pas le WAN, rien
   (DNAT/SNAT vers une adresse unique, seulement pour les règles `v6only`) sont appliqués ; une passerelle de
   l'autre famille d'adresses fait omettre la route.
 - Le blocage par l'IDS/IPS, les files de priorité (règles de QoS), le portail invité, le filtrage par application ou par
-  domaine.
+  catégorie de contenu.
 - Les invités n'ont pas Internet tant que `[guest] authorized` vaut `none`.
 - Les mots de passe et comptes SSH envoyés par UniFi sont ignorés volontairement.
 

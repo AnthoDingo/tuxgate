@@ -11,7 +11,7 @@ import tempfile
 import time
 import urllib.parse
 
-from . import dns, firewall, geoip, ids, lan, net, pbr, pd, qos, vpn, wan
+from . import dns, dnsfilter, firewall, geoip, ids, lan, net, pbr, pd, qos, vpn, wan
 
 KNOWN = {'interfaces', 'services', 'system', 'unifi', 'version', 'versionFormat', 'versionDetail', 'firewall/nat',
          'firewall/sets', 'firewall/filter', 'firewall/settings', 'routes/static', 'services/radius-profiles',
@@ -64,8 +64,9 @@ class Plan:
             for key in ('v6', 'all6') if link.get('addrs6') else ():  # added to the ones already present
                 entry[key] = sorted(set(entry.get(key, [])) | set(link['addrs6']))
         self.policy = pbr.wanted(udapi, cfg, self.links, self.warnings)
+        self.dnsfilter = dnsfilter.wanted(udapi, self.ifmap, self.links, self.warnings)
         fw = firewall.Firewall(udapi, cfg, self.ifmap, live, self.warnings, self.policy, self.lan['upnp'],
-                               [x['name'] for x in self.links if x.get('clamp')])
+                               [x['name'] for x in self.links if x.get('clamp')], self.dnsfilter)
         self.nft = fw.render()
         self.dynamic = fw.dynamic
         leases = cfg.path_in_state('dnsmasq.leases')
@@ -105,6 +106,8 @@ class Plan:
             self.warnings.append('IPv6: dnsmasq rejects the router advertisements, they are disabled (%s)'
                                  % ' '.join(str(e).split())[-120:])
             self.dnsmasq = self.dnsmasq_no_ra
+        for f in self.dnsfilter:
+            self._test_dnsmasq(state_dir, f['conf'])
 
     @staticmethod
     def _test_dnsmasq(state_dir, conf):
@@ -155,6 +158,9 @@ class Plan:
         on = [label for key, label in (('upnp', 'UPnP'), ('igmp', 'IGMP proxy'), ('mdns', 'mDNS relay')) if self.lan[key]]
         if on:
             out.append('Services: ' + ', '.join(on))
+        if self.dnsfilter:
+            out.append('DNS filtering (blocked domains) on: ' + ', '.join(
+                sorted({d for f in self.dnsfilter for d in f['devs']})))
         if self.qos:
             out.append('Smart Queues: ' + ', '.join('%s (down %s, up %s kbit/s)' % (d, r[0] or '-', r[1] or '-')
                                                    for d, r in sorted(self.qos.items())))
@@ -224,6 +230,7 @@ class Engine:
             write(self.f('state.json'), json.dumps(state))
         write(self.f('dnsmasq.conf'), plan.dnsmasq or 'port=0\n')
         net.run(shlex.split(self.cfg.dnsmasq_reload))
+        failed += dnsfilter.apply(plan.dnsfilter, self.cfg.state_dir, self.log, write)
         write(self.f('dynamic.json'), json.dumps(plan.dynamic))
         write(self.f('wans.json'), json.dumps(plan.wans))
         self._last_refresh = None
@@ -299,6 +306,7 @@ class Engine:
         qos.apply({}, state, self.log)
         ids.apply(None, self.f('suricata.env'), self.log, write)
         lan.apply(None, self.cfg.state_dir, self.log, write)
+        dnsfilter.apply([], self.cfg.state_dir, self.log, write)
         self.monitor = wan.Monitor(self.log)
         net.run(['nft', 'delete', 'table', 'inet', firewall.TABLE], check=False)
         write(self.f('state.json'), json.dumps(state))

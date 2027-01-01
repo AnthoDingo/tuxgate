@@ -10,4 +10,5 @@ if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
         tuxgate-upnp.service tuxgate-igmpproxy.service \
         tuxgate-rules.timer tuxgate-rules.service tuxgate-geoip.timer tuxgate-geoip.service \
         tuxgate-firewall.service || true
+    systemctl stop 'tuxgate-dnsfilter@*.service' || true
 fi

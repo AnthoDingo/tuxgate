@@ -448,13 +448,33 @@ class DomainBlocking(Base):
         self.assertNotIn('dport 53 redirect to :1053', self.plan().nft)
 
     def test_what_cannot_be_enforced_is_refused(self):
-        for rule, condition in ((None, {'categories': ['FAMILY']}), (None, {'includedDomains': ['a/b']}),
+        for rule, condition in ((None, {'categories': ['FAMILY', 'ADS']}), (None, {'includedDomains': ['a/b']}),
                                 (None, {'newSetting': 1}), ({'sourceInterfaces': []}, {}),
                                 ({'sourceInterfaces': ['eth1']}, {}), ({'sourceMACs': ['x']}, {})):
             with self.subTest(rule=rule, **condition):
                 self.setUp()
                 with self.assertRaises(firewall.Refused):
                     self.filtering(rule, **condition)
+
+    def test_family_goes_to_the_family_resolver_except_local_and_allowed_names(self):
+        self.u['services']['dnsForwarder']['hostRecords'] = [
+            {'hostName': 'nas.home.arpa', 'address': {'address': '192.168.1.9'}},
+            {'hostName': 'nas.exemple.com', 'address': {'address': '192.168.1.9'}},
+            {'hostName': 'unifi', 'address': None}]
+        plan = self.filtering(categories=['FAMILY'])
+        lines = plan.dnsfilter[0]['conf'].splitlines()
+        for line in ('server=1.1.1.3', 'server=1.0.0.3', 'server=//192.168.1.1', 'bogus-priv',
+                     'server=/nas.home.arpa/192.168.1.1', 'server=/unifi/192.168.1.1', 'server=/ui.com/192.168.1.1',
+                     'rev-server=192.168.1.0/24,192.168.1.1', 'address=/exemple.com/#'):
+            self.assertIn(line, lines)
+        self.assertNotIn('server=192.168.1.1', lines)
+        self.assertNotIn('server=/nas.exemple.com/192.168.1.1', lines)  # blocked domains win, as without the category
+        self.assertTrue([w for w in plan.warnings if 'FAMILY' in w])
+
+    def test_family_category_alone(self):
+        plan = self.filtering(categories=['FAMILY'], includedDomains=[], excludedDomains=[])
+        self.assertIn('server=1.1.1.3', plan.dnsfilter[0]['conf'].splitlines())
+        self.assertIn('redirect to :1053', plan.nft)
 
 
 class Rules(Base):

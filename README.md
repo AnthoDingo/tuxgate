@@ -90,9 +90,13 @@ Smart Queues: the download and upload rates set in UniFi for a WAN are enforced 
 keeps latency low while the link is busy (download goes through an `ifb` device). Shaping costs CPU.
 
 Domain blocking: the domains blocked in UniFi for a network or a device are enforced by a filtering `dnsmasq` to which
-the clients' DNS queries (port 53) are redirected. Encrypted DNS (DoH, DoT) bypasses it. Content categories (family,
-ad blocking...) come from Ubiquiti's cloud and are not available: a configuration using them is refused, as are
-application blocking rules, which need Ubiquiti's DPI engine.
+the clients' DNS queries (port 53) are redirected. Encrypted DNS (DoH, DoT) bypasses it.
+
+Family filter: UniFi's `FAMILY` category is approximated with Cloudflare's family resolver (`1.1.1.3`, malware and adult
+content). The filtered clients' DNS queries then go to Cloudflare, except local names and the domains allowed in UniFi.
+The classification differs from Ubiquiti's and SafeSearch is not enforced. The other content categories (ad
+blocking...) are not available: a configuration using them is refused, as are application blocking rules, which need
+Ubiquiti's DPI engine.
 
 IPv6 on local networks: static addresses, and router advertisements (`ra-only` mode) sent by dnsmasq for the /64
 present on the interface, together with the IPv6 DNS servers of the DHCP server. That prefix may come from a prefix delegation (see below). tuxgate never removes an address it did not add

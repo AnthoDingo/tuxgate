@@ -96,8 +96,12 @@ qui garde une latence basse quand la ligne est chargée (le trafic descendant pa
 forme du trafic consomme du processeur.
 
 Blocage de domaines : les domaines bloqués dans UniFi pour un réseau ou un appareil sont appliqués par un `dnsmasq`
-filtrant vers lequel les requêtes DNS des clients (port 53) sont redirigées. Le DNS chiffré (DoH, DoT) le contourne. Les
-catégories de contenu (famille, blocage de publicités...) viennent du cloud d'Ubiquiti et ne sont pas disponibles : une
+filtrant vers lequel les requêtes DNS des clients (port 53) sont redirigées. Le DNS chiffré (DoH, DoT) le contourne.
+
+Filtre familial : la catégorie `FAMILY` d'UniFi est approchée avec le résolveur familial de Cloudflare (`1.1.1.3`,
+logiciels malveillants et contenu pour adultes). Les requêtes DNS des clients filtrés partent alors chez Cloudflare,
+sauf les noms locaux et les domaines autorisés dans UniFi. Le classement diffère de celui d'Ubiquiti et SafeSearch
+n'est pas imposé. Les autres catégories de contenu (blocage de publicités...) ne sont pas disponibles : une
 configuration qui les utilise est refusée, de même que les règles de blocage d'applications, qui demandent le moteur DPI
 d'Ubiquiti.
 

@@ -342,9 +342,15 @@ class Firewall:
                     verdict = 'masquerade'
                 elif (target, chain) in (('DNAT', 'PREROUTING'), ('SNAT', 'POSTROUTING')):
                     v, addr = _addr(tr.get('address'))
-                    if v != 4:
-                        raise Unsupported('NAT IPv6')
-                    verdict = '%s ip to %s' % (target.lower(), addr.removesuffix('/32'))
+                    if v == 6 and r.get('ipVersion') != 'v6only':
+                        raise Unsupported('IPv6 NAT without ipVersion v6only')  # the match families must agree
+                    if v == 4 and r.get('ipVersion') == 'v6only':
+                        raise Unsupported('IPv4 translation in an IPv6 rule')
+                    addr = addr.removesuffix('/32' if v == 4 else '/128')
+                    if v == 6 and ('/' in addr or '-' in addr):
+                        raise Unsupported('NAT to a network or range')
+                    shown = '[%s]' % addr if v == 6 and tr.get('port') else addr
+                    verdict = '%s ip%s to %s' % (target.lower(), '6' if v == 6 else '', shown)
                     if tr.get('port'):
                         p = _ports(tr['port'])
                         dst = str((r.get('destination') or {}).get('port') or '')

@@ -128,14 +128,17 @@ def wanted_routes(udapi, cfg, ifmap, warnings):
         dest = ipaddress.ip_network(r['destination'], strict=False)
         metric = str(int(r.get('distance', 1)))
         kind = r.get('type')
-        if dest.version != 4:
-            warnings.append('route %s : IPv6 non géré' % dest)
-        elif kind == 'gateway' and r.get('gateway'):
-            out.append([str(dest), 'via', str(ipaddress.ip_address(r['gateway'])), 'metric', metric])
+        fam = ['-6'] if dest.version == 6 else []  # IPv6 routes start with "-6" (see reconcile)
+        if kind == 'gateway' and r.get('gateway'):
+            gw = ipaddress.ip_address(r['gateway'])
+            if gw.version != dest.version:
+                warnings.append('route %s: gateway %s is of the other IP family, route skipped' % (dest, gw))
+            else:
+                out.append(fam + [str(dest), 'via', str(gw), 'metric', metric])
         elif kind == 'blackhole':
-            out.append(['blackhole', str(dest), 'metric', metric])
+            out.append(fam + ['blackhole', str(dest), 'metric', metric])
         elif kind == 'interface' and r.get('interface'):
-            out.append([str(dest), 'dev', ifmap(str(r['interface'].get('id'))), 'metric', metric])
+            out.append(fam + [str(dest), 'dev', ifmap(str(r['interface'].get('id'))), 'metric', metric])
         else:
             warnings.append('route %s : type « %s » non géré' % (dest, kind))
     return out
@@ -312,14 +315,18 @@ def reconcile(links, routes, state, log, policy=None, sysctl=None):
         else:
             mine.pop(name, None)
 
-    keep = {(r[1] if r[0] == 'blackhole' else r[0], r[-1]) for r in routes}
-    for r in _json(['ip', '-j', '-4', 'route', 'show', 'proto', ROUTE_PROTO]):
-        dst = r['dst'] if '/' in r['dst'] else r['dst'] + '/32'
-        if (dst, str(r.get('metric', 0))) not in keep:
-            run((['ip', 'route', 'del'] + (['blackhole'] if r.get('type') == 'blackhole' else []) +
-                 [dst, 'metric', str(r.get('metric', 0)), 'proto', ROUTE_PROTO]), check=False)
+    for fam, flag, host in ((4, '-4', '/32'), (6, '-6', '/128')):
+        mine6 = [r[1:] for r in routes if r[0] == '-6']
+        ours = mine6 if fam == 6 else [r for r in routes if r[0] != '-6']
+        keep = {(r[1] if r[0] == 'blackhole' else r[0], r[-1]) for r in ours}
+        for r in _json(['ip', '-j', flag, 'route', 'show', 'proto', ROUTE_PROTO]):
+            dst = r['dst'] if '/' in r['dst'] else r['dst'] + host
+            if (dst, str(r.get('metric', 0))) not in keep:
+                run((['ip', flag, 'route', 'del'] + (['blackhole'] if r.get('type') == 'blackhole' else []) +
+                     [dst, 'metric', str(r.get('metric', 0)), 'proto', ROUTE_PROTO]), check=False)
     for r in routes:
-        res = run(['ip', 'route', 'replace'] + r + ['proto', ROUTE_PROTO], check=False)
+        res = run(['ip'] + (['-6'] if r[0] == '-6' else []) + ['route', 'replace'] + [x for x in r if x != '-6']
+                  + ['proto', ROUTE_PROTO], check=False)
         if res.returncode:
             failed.append('route %s : %s' % (' '.join(r), res.stderr.strip()))
     failed += _policy(policy, state)
@@ -331,6 +338,7 @@ def reconcile(links, routes, state, log, policy=None, sysctl=None):
 def teardown(state, log):
     """Supprime ce qui a été créé et rend leurs adresses aux interfaces d'origine."""
     run(['ip', 'route', 'flush', 'proto', ROUTE_PROTO], check=False)
+    run(['ip', '-6', 'route', 'flush', 'proto', ROUTE_PROTO], check=False)
     for t in state.get('tables', []):
         run(['ip', 'route', 'flush', 'table', str(t), 'proto', ROUTE_PROTO], check=False)
     for key in _our_rules(check=False):

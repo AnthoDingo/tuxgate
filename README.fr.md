@@ -72,7 +72,9 @@ avec un avertissement et le reste de la configuration est appliqué.
   Teleport (qui passe par le cloud Ubiquiti). `plan` les signale s'ils sont activés. Le clamp MSS n'est pas appliqué.
   Le routage par politique vers un second WAN (une 4G de secours, par exemple) et en IPv6 n'est pas géré non plus.
 - **IPv6** au-delà de ce qui précède : DHCPv6, les modes d'annonce de routeur autres que `ra-only`, le client de
-  délégation de préfixe lui-même (le système doit obtenir le préfixe) et le NAT IPv6.
+  délégation de préfixe lui-même (le système doit obtenir le préfixe). Les routes statiques IPv6 et le NAT IPv6
+  (DNAT/SNAT vers une adresse unique, seulement pour les règles `v6only`) sont appliqués ; une passerelle de
+  l'autre famille d'adresses fait omettre la route.
 - IPS, QoS, UPnP, relais mDNS, portail invité, filtrage par application,
   domaine ou pays.
 - Les invités n'ont pas Internet tant que `[guest] authorized` vaut `none`.

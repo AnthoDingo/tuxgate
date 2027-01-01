@@ -72,7 +72,8 @@ warning, and the rest of the configuration is applied.
   Teleport (which goes through the Ubiquiti cloud). `plan` reports them when enabled. MSS clamping is not applied.
   Policy-based routing towards a second WAN (such as a 4G backup) and over IPv6 is not handled either.
 - **IPv6** beyond the above: DHCPv6, the router-advertisement modes other than `ra-only`, the prefix delegation
-  client itself (the system must obtain the prefix) and IPv6 NAT.
+  client itself (the system must obtain the prefix). Static IPv6 routes and IPv6 NAT (DNAT/SNAT to a single
+  address, only for rules marked `v6only`) are applied; a gateway of the other IP family skips the route.
 - IPS, QoS, UPnP, mDNS relay, guest portal, filtering by application,
   domain or country.
 - Guests have no Internet access as long as `[guest] authorized` is `none`.

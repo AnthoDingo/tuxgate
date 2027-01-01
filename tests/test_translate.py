@@ -553,6 +553,54 @@ class Ipv6(Base):
             with mock.patch.object(net, 'run', always_fails):
                 self.assertRaises(net.NetError, self.plan().validate, tmp)  # une vraie erreur reste refusée
 
+    def test_ipv6_static_routes(self):
+        self.u['routes/static'] = [
+            {'destination': 'fd10::/64', 'type': 'gateway', 'gateway': 'fd00:20::99', 'distance': 2, 'enabled': True},
+            {'destination': 'fd11::/64', 'type': 'blackhole', 'enabled': True},
+            {'destination': 'fd12::/64', 'type': 'gateway', 'gateway': '10.0.0.1', 'enabled': True}]
+        plan = self.plan()
+        self.assertIn(['-6', 'fd10::/64', 'via', 'fd00:20::99', 'metric', '2'], plan.routes)
+        self.assertIn(['-6', 'blackhole', 'fd11::/64', 'metric', '1'], plan.routes)
+        self.assertFalse(any('fd12' in ' '.join(r) for r in plan.routes))  # wrong family: skipped, not guessed
+        self.assertTrue(any('fd12::/64' in w and 'other IP family' in w for w in plan.warnings))
+
+    def test_reconcile_applies_ipv6_routes_with_the_right_family(self):
+        calls = []
+
+        def fake_run(cmd, check=True, stdin=None):
+            calls.append(cmd)
+            return types.SimpleNamespace(returncode=0, stdout='[]', stderr='')
+
+        routes = [['-6', 'fd10::/64', 'via', 'fd00:20::99', 'metric', '2'], ['10.9.0.0/16', 'via', '10.0.0.1', 'metric', '1']]
+        with mock.patch.object(net, 'run', fake_run), mock.patch.object(net, 'live', return_value={}):
+            net.reconcile([], routes, {}, lambda m: None)
+        self.assertIn(['ip', '-6', 'route', 'replace', 'fd10::/64', 'via', 'fd00:20::99', 'metric', '2',
+                       'proto', net.ROUTE_PROTO], calls)
+        self.assertIn(['ip', 'route', 'replace', '10.9.0.0/16', 'via', '10.0.0.1', 'metric', '1',
+                       'proto', net.ROUTE_PROTO], calls)
+
+    def nat(self, **rule):
+        base = {'id': 88, 'chain': 'PREROUTING', 'target': 'DNAT', 'enabled': True, 'ipVersion': 'v6only',
+                'translation': {'address': 'fd00:20::50', 'port': '8080'}, 'protocol': 'tcp',
+                'destination': {'port': '80'}}
+        base.update(rule)
+        self.u['firewall/nat'].append(base)
+        return self.plan()
+
+    def test_nat66(self):
+        plan = self.nat()
+        self.assertIn('dnat ip6 to [fd00:20::50]:8080', plan.nft)
+        self.setUp()
+        self.assertIn('dnat ip6 to fd00:20::50', self.nat(translation={'address': 'fd00:20::50'}).nft)
+
+    def test_nat66_is_refused_when_the_families_could_disagree(self):
+        for bad in ({'ipVersion': 'both'}, {'ipVersion': None}, {'translation': {'address': 'fd00:20::/64'}}):
+            with self.subTest(bad):
+                self.setUp()
+                plan = self.nat(**bad)
+                self.assertNotIn('ip6 to', plan.nft)
+                self.assertTrue(any('NAT' in w and 'non géré' in w for w in plan.warnings))
+
     def test_reconcile_adds_the_address_once(self):
         _, calls, state = self.reconcile()
         self.assertIn(['ip', '-6', 'addr', 'add', 'fd00:9::1/64', 'dev', 'br9'], calls)

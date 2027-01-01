@@ -1,0 +1,10 @@
+[Unit]
+Description=tuxgate: UPnP and NAT-PMP for the local networks (miniupnpd)
+After=network.target
+
+[Service]
+Type=forking
+PIDFile=/run/tuxgate-upnp.pid
+ExecStart=/usr/sbin/miniupnpd -f /var/lib/tuxgate/miniupnpd.conf -P /run/tuxgate-upnp.pid
+Restart=on-failure
+RestartSec=30

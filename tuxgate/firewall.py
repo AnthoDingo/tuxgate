@@ -82,9 +82,10 @@ def _comment(rule):
 
 
 class Firewall:
-    def __init__(self, udapi, cfg, ifmap, live, warnings, policy=None):
+    def __init__(self, udapi, cfg, ifmap, live, warnings, policy=None, upnp=None):
         self.u, self.cfg, self.ifmap, self.live, self.warn = udapi, cfg, ifmap, live, warnings
         self.policy = policy or {'rules': [], 'tables': {}}  # policy routing (see pbr.py)
+        self.upnp = upnp   # {'wan': device}: chains miniupnpd fills (see lan.py)
         self.ids = {}      # (préfixe, nom UniFi) -> identifiant nft
         self.sets = {}     # nom UniFi -> (type, {4: [...], 6: [...]} ou liste)
         self.dynamic = {}  # identifiant nft -> (genre, famille, interface Linux)
@@ -299,6 +300,8 @@ class Firewall:
                 if policy not in ('accept', 'drop'):
                     raise Refused('politique %s inconnue' % policy)
                 lines.append('type filter hook %s priority filter; policy %s;' % (BASE[name], policy))
+                if name == 'FORWARD' and self.upnp:  # mapped ports, before the user rules, as UniFi does
+                    lines.append('iifname "%s" oifname != "%s" jump miniupnpd' % ((self.upnp['wan'],) * 2))
                 if name == 'INPUT':
                     lines.append('iifname "lo" accept')
                     for n in self.cfg.always_allow:
@@ -395,6 +398,9 @@ class Firewall:
         pre, post = self._nat()
         marks = self._marks()
         countries = geoip.wanted(self.u, self.ifmap)
+        if self.upnp:
+            pre.append('iifname "%s" jump prerouting_miniupnpd' % self.upnp['wan'])  # after the port forwards
+            post.insert(0, 'oifname "%s" jump postrouting_miniupnpd' % self.upnp['wan'])
         out = ['# Généré par tuxgate : ne pas modifier',
                'table inet %s' % TABLE, 'delete table inet %s' % TABLE, 'table inet %s {' % TABLE]
 
@@ -422,6 +428,8 @@ class Firewall:
         for ident, _ in chains:  # déclarées d'abord : les sauts peuvent viser une chaîne définie plus loin
             if ident not in base:
                 out.append('  chain %s { }' % ident)
+        if self.upnp:
+            out += ['  chain %s { }' % c for c in ('miniupnpd', 'prerouting_miniupnpd', 'postrouting_miniupnpd')]
         for ident, lines in chains:
             out += ['  chain %s {' % ident] + ['    ' + x for x in lines] + ['  }']
         for ident, hook, prio, lines in (('nat_pre', 'prerouting', 'dstnat', pre),

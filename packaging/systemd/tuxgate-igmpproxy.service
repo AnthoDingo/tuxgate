@@ -1,0 +1,8 @@
+[Unit]
+Description=tuxgate: IGMP proxy (multicast from the WAN, IPTV)
+After=network.target
+
+[Service]
+ExecStart=/usr/sbin/igmpproxy -n /var/lib/tuxgate/igmpproxy.conf
+Restart=on-failure
+RestartSec=30

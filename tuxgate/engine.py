@@ -11,14 +11,14 @@ import tempfile
 import time
 import urllib.parse
 
-from . import dns, firewall, geoip, ids, net, pbr, pd, vpn, wan
+from . import dns, firewall, geoip, ids, lan, net, pbr, pd, vpn, wan
 
 KNOWN = {'interfaces', 'services', 'system', 'unifi', 'version', 'versionFormat', 'versionDetail', 'firewall/nat',
          'firewall/sets', 'firewall/filter', 'firewall/settings', 'routes/static', 'services/radius-profiles',
          'firewall/pbr', 'routes/tables', 'sla/monitors', 'sla/policies'} \
     | vpn.HANDLED
 # Services sans équivalent ici : signalés seulement s'ils sont activés dans UniFi
-UNMANAGED = {'upnp': 'UPnP', 'igmpProxy': 'proxy IGMP', 'arpInspection': 'inspection ARP'}
+UNMANAGED = {'arpInspection': 'inspection ARP'}
 ERRORS = (net.NetError, firewall.Refused, firewall.Unsupported, KeyError, TypeError, ValueError, AttributeError,
           subprocess.SubprocessError, OSError)
 
@@ -55,6 +55,7 @@ class Plan:
         self.warnings += vpn.unmanaged(udapi)
         self.pd = pd.wanted(udapi, cfg, self.ifmap, self.warnings)
         self.ids = ids.wanted(udapi, self.ifmap, self.links, self.warnings)
+        self.lan = lan.wanted(udapi, self.ifmap, self.links, cfg.ports.values(), cfg.path_in_state(''), self.warnings)
         live = net.live()
         for link in self.links:  # adresses futures des réseaux locaux
             entry = live.setdefault(link['name'], {'v6': []})
@@ -62,7 +63,7 @@ class Plan:
             for key in ('v6', 'all6') if link.get('addrs6') else ():  # added to the ones already present
                 entry[key] = sorted(set(entry.get(key, [])) | set(link['addrs6']))
         self.policy = pbr.wanted(udapi, cfg, self.links, self.warnings)
-        fw = firewall.Firewall(udapi, cfg, self.ifmap, live, self.warnings, self.policy)
+        fw = firewall.Firewall(udapi, cfg, self.ifmap, live, self.warnings, self.policy, self.lan['upnp'])
         self.nft = fw.render()
         self.dynamic = fw.dynamic
         leases = cfg.path_in_state('dnsmasq.leases')
@@ -83,8 +84,6 @@ class Plan:
         for k, label in UNMANAGED.items():
             if (svc.get(k) or {}).get('enabled'):
                 self.warnings.append('%s activé dans UniFi mais non géré' % label)
-        if len((svc.get('mdns') or {}).get('interfaces') or []) > 1 and svc['mdns'].get('enabled'):
-            self.warnings.append('relais mDNS entre réseaux non géré')
         if any(c['config']['name'] == 'AUTHORIZED_GUESTS' for c in udapi['firewall/filter']) \
                 and cfg.guest_authorized == 'none':
             self.warnings.append('portail invité non géré : les invités n\'ont pas accès à Internet '
@@ -151,6 +150,9 @@ class Plan:
                     for t, v in sorted(self.policy['tables'].items())]
         if self.ids:
             out.append('IDS (alerts only): ' + ', '.join(a[7:] for a in self.ids.split() if a.startswith('--pcap=')))
+        on = [label for key, label in (('upnp', 'UPnP'), ('igmp', 'IGMP proxy'), ('mdns', 'mDNS relay')) if self.lan[key]]
+        if on:
+            out.append('Services: ' + ', '.join(on))
         if self.wans:
             out.append('WAN failover, by priority: ' + ', '.join(w['dev'] for w in self.wans))
         out.append('Pare-feu : %d règles nftables' % self.nft.count(' counter '))
@@ -210,6 +212,7 @@ class Engine:
             failed = net.reconcile(plan.links, plan.routes, state, self.log, plan.policy, plan.sysctl)
             failed += pd.apply(plan.pd, state, self.log)
             failed += ids.apply(plan.ids, self.f('suricata.env'), self.log, write)
+            failed += lan.apply(plan.lan, self.cfg.state_dir, self.log, write)
         finally:
             write(self.f('state.json'), json.dumps(state))
         write(self.f('dnsmasq.conf'), plan.dnsmasq or 'port=0\n')
@@ -287,6 +290,7 @@ class Engine:
         net.teardown(state, self.log)  # also removes the failover routes
         pd.remove(state, self.log)
         ids.apply(None, self.f('suricata.env'), self.log, write)
+        lan.apply(None, self.cfg.state_dir, self.log, write)
         self.monitor = wan.Monitor(self.log)
         net.run(['nft', 'delete', 'table', 'inet', firewall.TABLE], check=False)
         write(self.f('state.json'), json.dumps(state))

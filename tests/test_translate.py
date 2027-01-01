@@ -12,7 +12,7 @@ import unittest
 from ipaddress import ip_network
 from unittest import mock
 
-from tuxgate import engine, firewall, geoip, ids, net, pd, switch, wan
+from tuxgate import engine, firewall, geoip, ids, lan, net, pd, switch, wan
 
 FIXTURE = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-10.6.111.json')
 LIVE = net.live  # la vraie fonction : Base.setUp la remplace pendant les tests
@@ -276,6 +276,75 @@ class GeoIpDownload(unittest.TestCase):
             f.write('mine')
         self.assertFalse(self.update())
         self.assertEqual(self.urls, [])
+
+
+class LanServices(Base):
+    """The shapes a real UniFi gateway sends for UPnP, the IGMP proxy and mDNS."""
+
+    def services(self, **kw):
+        self.u['services'].update({
+            'upnp': {'enabled': True, 'secureMode': True, 'NATPMP': True, 'wanInterface': {'id': 'eth1'},
+                     'lanInterfaces': [{'id': 'br0'}], 'acl': [{'id': 1, 'action': 'deny', 'externalPort': '500',
+                                                               'localPort': '0-65535', 'source': '192.168.1.1/24'}]},
+            'igmpProxy': {'enabled': True, 'igmp': 'v3', 'mld': 'disabled', 'upstream': {'interface': 'eth1'},
+                          'downstreams': ['br0']},
+            'mdns': {'enabled': True, 'interfaces': [{'id': 'br0'}, {'id': 'br20'}], 'reflectFilter': []}})
+        for name, conf in kw.items():
+            self.u['services'][name].update(conf)
+        return self.plan()
+
+    def test_configurations(self):
+        plan = self.services()
+        upnp = plan.lan['upnp']['conf']
+        for line in ('ext_ifname=wan0', 'listening_ip=br0', 'secure_mode=yes', 'upnp_table_name=tuxgate',
+                     'deny 500 192.168.1.0/24 0-65535'):
+            self.assertIn(line + '\n', upnp)
+        self.assertIn('phyint wan0 upstream', plan.lan['igmp']['conf'])
+        self.assertIn('phyint br20 disabled', plan.lan['igmp']['conf'])
+        self.assertIn('allow-interfaces=br0,br20\n', plan.lan['mdns']['conf'])
+        self.assertIn('Services: UPnP, IGMP proxy, mDNS relay', plan.describe())
+        self.assertFalse([w for w in plan.warnings if 'UPnP' in w or 'mDNS' in w or 'IGMP' in w])
+        self.assertIn('iifname "wan0" oifname != "wan0" jump miniupnpd', plan.nft)
+        self.assertIn('jump prerouting_miniupnpd', plan.nft)
+
+    def test_nothing_without_upnp(self):
+        self.assertNotIn('miniupnpd', self.plan().nft)
+
+    def test_a_single_network_has_nothing_to_relay(self):
+        self.assertIsNone(self.services(mdns={'interfaces': [{'id': 'br0'}]}).lan['mdns'])
+
+    def test_doubt_leaves_the_service_off(self):
+        acl = {'action': 'deny', 'externalPort': '1', 'localPort': '1', 'source': '192.168.1.0/24'}
+        for name, key, conf in (('upnp', 'upnp', {'extra': 1}), ('upnp', 'upnp', {'lanInterfaces': [{'id': 'eth1'}]}),
+                                ('upnp', 'upnp', {'acl': [dict(acl, externalPort='1\nallow')]}),
+                                ('upnp', 'upnp', {'acl': [dict(acl, action='drop')]}),
+                                ('igmp', 'igmpProxy', {'upstream': {'interface': 'eth9'}}),
+                                ('igmp', 'igmpProxy', {'downstreams': ['eth1']}),
+                                ('mdns', 'mdns', {'reflectFilter': ['_airplay._tcp']})):
+            with self.subTest(**conf):
+                self.setUp()
+                plan = self.services(**{key: conf})
+                self.assertIsNone(plan.lan[name])
+                self.assertTrue(any('not started' in w for w in plan.warnings))
+
+    def test_services_follow_the_settings(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        dropin, calls = os.path.join(tmp.name, 'dropin.conf'), []
+
+        def run(cmd, check=True, stdin=None):
+            calls.append(' '.join(cmd[1:]))
+            return types.SimpleNamespace(returncode=0, stdout='', stderr='')
+
+        want = {k: {'conf': 'x\n'} for k in ('upnp', 'igmp', 'mdns')}
+        with mock.patch.object(net, 'run', run), mock.patch.object(lan, 'AVAHI_DROPIN', dropin), \
+                mock.patch.object(lan.shutil, 'which', return_value='/x'):
+            lan.apply(want, tmp.name, lambda m: None, engine.write)
+            calls.clear()
+            lan.apply(want, tmp.name, lambda m: None, engine.write)
+            self.assertEqual([c for c in calls if c.startswith('restart')], ['restart tuxgate-upnp.service'])
+            lan.apply(None, tmp.name, lambda m: None, engine.write)
+        self.assertEqual(os.listdir(tmp.name), [])
 
 
 class Rules(Base):

@@ -84,6 +84,13 @@ alertes vont dans `/var/log/suricata/`. **Rien n'est bloqué** : le mode blocage
 signatures ignorées et le choix des catégories de règles ne sont pas appliqués (toutes les règles installées servent).
 L'inspection consomme du processeur et de la mémoire.
 
+L'UPnP et NAT-PMP, le proxy IGMP (IPTV) et le relais mDNS entre réseaux sont assurés par `miniupnpd`, `igmpproxy` et
+`avahi-daemon`, installés avec le paquet (les services `miniupnpd` et `igmpproxy` de la distribution sont désactivés à
+l'installation). L'UPnP reprend le mode sécurisé et les règles de refus d'UniFi ; les ports ne s'ouvrent que sur le WAN, et `miniupnpd` peut refuser d'en ouvrir si l'adresse du WAN
+est privée (double NAT).
+Un réglage que tuxgate ne comprend pas, comme un filtre de services mDNS, laisse le service arrêté avec un
+avertissement.
+
 IPv6 sur les réseaux locaux : adresses statiques, et annonces de routeur (mode `ra-only`) émises par dnsmasq pour
 le /64 présent sur l'interface, avec les serveurs DNS IPv6 du serveur DHCP. Ce préfixe peut venir d'une délégation de préfixe (voir plus bas). tuxgate ne retire
 jamais une adresse qu'il n'a pas ajoutée lui-même.
@@ -118,7 +125,7 @@ n'est jamais modifié, et si networkd ne tourne pas ou ne gère pas le WAN, rien
   délégués autres qu'un /64 par réseau local. Les routes statiques IPv6 et le NAT IPv6
   (DNAT/SNAT vers une adresse unique, seulement pour les règles `v6only`) sont appliqués ; une passerelle de
   l'autre famille d'adresses fait omettre la route.
-- Le blocage par l'IDS/IPS, la QoS, l'UPnP, le relais mDNS, le portail invité, le filtrage par application ou par
+- Le blocage par l'IDS/IPS, la QoS (Smart Queues), le portail invité, le filtrage par application ou par
   domaine.
 - Les invités n'ont pas Internet tant que `[guest] authorized` vaut `none`.
 - Les mots de passe et comptes SSH envoyés par UniFi sont ignorés volontairement.

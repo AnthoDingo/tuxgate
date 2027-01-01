@@ -22,6 +22,13 @@ if [ "$1" = configure ]; then
             mkdir -p -m 700 /var/lib/tuxgate
             : > "$done_file"
         fi
+        # Same for the instances these packages start on their own: tuxgate runs them only when UniFi asks
+        done_file=/var/lib/tuxgate/lan-services.handled
+        if [ ! -e "$done_file" ]; then
+            systemctl disable --now miniupnpd.service igmpproxy.service || true
+            mkdir -p -m 700 /var/lib/tuxgate
+            : > "$done_file"
+        fi
     fi
     if [ ! -e /etc/tuxgate/gw.conf ]; then
         echo "tuxgate : le réseau n'a pas été modifié. Étape suivante : sudo tuxgate setup"

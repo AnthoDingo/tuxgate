@@ -7,6 +7,7 @@ if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
     fi
     systemctl disable --now tuxgate-inform.service tuxgate-apply.service \
         tuxgate-dnsmasq.service tuxgate-suricata.service \
+        tuxgate-upnp.service tuxgate-igmpproxy.service \
         tuxgate-rules.timer tuxgate-rules.service tuxgate-geoip.timer tuxgate-geoip.service \
         tuxgate-firewall.service || true
 fi

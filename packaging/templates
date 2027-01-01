@@ -10,3 +10,31 @@ Description: Gateway to present to the UniFi controller:
 Description-fr.UTF-8: Passerelle à présenter au contrôleur UniFi :
  tuxgate présente cette machine comme une passerelle UniFi. La Gateway Fiber demande deux interfaces réseau pour les
  WAN, en plus du LAN. Changer de modèle ensuite oblige à supprimer la passerelle dans UniFi et à l'adopter de nouveau.
+
+Template: tuxgate/lan
+Type: select
+Choices-C: ${values}
+Choices: ${labels}
+Description: LAN interface (local network):
+ The network card your local network is plugged into. "tuxgate setup" uses this answer.
+Description-fr.UTF-8: Interface LAN (réseau local) :
+ La carte réseau sur laquelle est branché votre réseau local. « tuxgate setup » reprend cette réponse.
+
+Template: tuxgate/wan
+Type: select
+Choices-C: ${values}
+Choices: ${labels}
+Description: WAN interface (Internet):
+ The network card connected to your Internet access: WAN1 on a Gateway Fiber. "tuxgate setup" uses this answer.
+Description-fr.UTF-8: Interface WAN (Internet) :
+ La carte réseau reliée à votre accès Internet : le WAN1 sur une Gateway Fiber. « tuxgate setup » reprend cette
+ réponse.
+
+Template: tuxgate/wan2
+Type: select
+Choices-C: ${values}
+Choices: ${labels}
+Description: Second WAN interface (Internet):
+ The network card connected to your second Internet access, the WAN2 of the Gateway Fiber.
+Description-fr.UTF-8: Interface du second WAN (Internet) :
+ La carte réseau reliée à votre second accès Internet, le WAN2 de la Gateway Fiber.

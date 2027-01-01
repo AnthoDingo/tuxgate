@@ -110,20 +110,38 @@ def packaged_model():
         return 'lite'
 
 
+def packaged_interfaces(live):
+    """{'lan', 'wan', 'wan2': interface} chosen in the menus of the package, without those that are gone."""
+    try:
+        with open(os.path.join(os.path.dirname(CONF), 'interfaces')) as f:
+            chosen = dict(line.strip().split('=', 1) for line in f if '=' in line)
+    except FileNotFoundError:
+        return {}
+    return {role: name for role, name in chosen.items() if name in live}
+
+
 def cmd_setup(a):
     live = {k: v for k, v in net.live().items() if k != 'lo'}
     fiber = packaged_model() == 'fiber'
-    if not a.wan or not a.lan or (fiber and not a.wan2):
+    chosen = packaged_interfaces(live)
+    # an interface given on the command line wins over the menu, whatever role the menu gave it
+    given = {a.wan, a.lan, a.wan2}
+    chosen = {role: name for role, name in chosen.items() if name not in given}
+    wan, lan = a.wan or chosen.get('wan'), a.lan or chosen.get('lan')
+    wan2 = a.wan2 or (chosen.get('wan2', '') if fiber else '')
+    if chosen:
+        log('Chosen at installation: %s ("dpkg-reconfigure tuxgate" changes it)'
+            % ', '.join('%s %s' % (role.upper(), chosen[role]) for role in ('lan', 'wan', 'wan2') if role in chosen))
+    if not wan or not lan or (fiber and not wan2):
         log('Interfaces :')
         for k, v in live.items():
             log('  %-15s %s %s' % (k, v['mac'], ' '.join(v['v4'])))
     try:
-        wan = a.wan or input('Interface WAN (Internet) : ').strip()
-        lan = a.lan or input('Interface LAN (réseau local) : ').strip()
+        wan = wan or input('Interface WAN (Internet) : ').strip()
+        lan = lan or input('Interface LAN (réseau local) : ').strip()
         url = a.controller or input('Adresse du contrôleur UniFi (IP, ou 127.0.0.1 si sur cette machine) : ').strip()
     except EOFError:
         sys.exit('Précisez --wan, --lan et --controller')
-    wan2 = a.wan2 or ''
     if fiber and not wan2:
         try:
             wan2 = input('Second WAN interface (Gateway Fiber): ').strip()

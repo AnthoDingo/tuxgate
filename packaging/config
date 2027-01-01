@@ -1,5 +1,91 @@
 #!/bin/sh
 set -e
 . /usr/share/debconf/confmodule
-db_input high tuxgate/gateway || true
-db_go || true
+
+# The network cards of this machine; every interface but the loopback where none is tied to a device (containers)
+interfaces() {
+    found=
+    for d in /sys/class/net/*; do
+        if [ -e "$d/device" ]; then found="$found ${d##*/}"; fi
+    done
+    if [ -z "$found" ]; then
+        for d in /sys/class/net/*; do
+            if [ -e "$d" ] && [ "${d##*/}" != lo ]; then found="$found ${d##*/}"; fi
+        done
+    fi
+    echo $found
+}
+
+# label NAME -> what the menu shows for it
+label() {
+    address=$(ip -4 -o addr show dev "$1" 2>/dev/null | awk '{ print $4; exit }') || address=
+    echo "$1 - $(cat "/sys/class/net/$1/address" 2>/dev/null)${address:+ - $address}"
+}
+
+# ask QUESTION DEFAULT NAME... : menu of the interfaces NAME..., the answer is left in $RET. A menu that is not shown
+# (noninteractive installation) keeps the answer it had, preseeded or empty: "tuxgate setup" must not use a guess.
+ask() {
+    question=$1 default=$2
+    shift 2
+    if [ $# -eq 1 ]; then # debconf shows no menu with a single entry
+        db_set "$question" "$1"
+        RET=$1
+        return
+    fi
+    values= labels=
+    for i in "$@"; do
+        values="$values${values:+, }$i"
+        labels="$labels${labels:+, }$(label "$i")"
+    done
+    db_subst "$question" values "$values"
+    db_subst "$question" labels "$labels"
+    db_get "$question"
+    previous=$RET
+    case " $* " in
+        *" ${RET:-none} "*) ;;
+        *) db_set "$question" "${default:-$1}" ;;
+    esac
+    shown=true
+    db_input high "$question" || shown=false
+    db_go || true
+    # debconf fills a menu it did not show with its first entry
+    if [ $shown = false ]; then db_set "$question" "$previous"; fi
+    db_get "$question"
+}
+
+# without NAME LIST... : LIST without NAME
+without() {
+    out= skip=$1
+    shift
+    for i in "$@"; do
+        if [ "$i" != "$skip" ]; then out="$out $i"; fi
+    done
+    echo $out
+}
+
+all=$(interfaces)
+count=$(echo $all | wc -w)
+
+# The Gateway Fiber needs three cards: two WANs and the LAN
+if [ "$count" -ge 3 ]; then
+    db_input high tuxgate/gateway || true
+    db_go || true
+fi
+db_get tuxgate/gateway
+model=$RET
+
+# A configured gateway keeps its interfaces ("tuxgate setup" wrote them): asked again only by dpkg-reconfigure
+if [ "$count" -ge 1 ] && { [ ! -e /etc/tuxgate/gw.conf ] || [ "$1" = reconfigure ]; }; then
+    uplink=$(awk '$2 == "00000000" { print $1; exit }' /proc/net/route 2>/dev/null) || uplink=
+    rest=$all
+    if [ "$count" -ge 2 ]; then
+        others=$(without "$uplink" $all)
+        ask tuxgate/lan "${others%% *}" $all
+        rest=$(without "$RET" $all)
+    fi
+    ask tuxgate/wan "$uplink" $rest
+    rest=$(without "$RET" $rest)
+    if [ "$model" = fiber ] && [ "$count" -ge 3 ]; then
+        ask tuxgate/wan2 "" $rest
+    fi
+fi

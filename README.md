@@ -45,6 +45,21 @@ everything coming from the Internet.
 | `tuxgate plan -v` | what would be applied, with the nftables and dnsmasq rules |
 | `tuxgate restore` | removes everything, restores the original network, goes back to simulation |
 
+## Choosing the interfaces
+
+At installation, menus ask for the LAN interface, the WAN and, on a Gateway Fiber, the second WAN. `tuxgate setup`
+reuses the answers. To change them on a configured gateway:
+
+```bash
+sudo tuxgate restore                # back to simulation, the original network is restored
+sudo dpkg-reconfigure tuxgate       # the menus again: gateway model, LAN, WAN, WAN2
+sudo tuxgate setup                  # writes the new configuration (asks before replacing the old one)
+```
+
+The gateway then has to be adopted again: remove it in UniFi, adopt it, check with `sudo tuxgate plan` and run
+`sudo tuxgate enable`. Without the menus: `sudo tuxgate setup --lan ens37 --wan ens33 --wan2 ens38`, adding
+`--controller <address>`. `ip -br link` lists the interfaces.
+
 ## What is applied
 
 Networks and VLANs, DHCP (including custom options, PXE boot and conflict checking: a value that cannot be checked

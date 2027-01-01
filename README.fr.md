@@ -41,6 +41,22 @@ le pare-feu UniFi bloque tout ce qui arrive d'Internet.
 | `tuxgate plan -v` | ce qui serait appliqué, avec les règles nftables et dnsmasq |
 | `tuxgate restore` | retire tout, rend le réseau d'origine, repasse en simulation |
 
+## Choisir les interfaces
+
+À l'installation, des menus demandent l'interface LAN, le WAN et, sur une Gateway Fiber, le second WAN.
+`tuxgate setup` reprend ces réponses. Pour les changer sur une passerelle déjà configurée :
+
+```bash
+sudo tuxgate restore                # retour en simulation, le réseau d'origine est rétabli
+sudo dpkg-reconfigure tuxgate       # de nouveau les menus : modèle, LAN, WAN, WAN2
+sudo tuxgate setup                  # écrit la nouvelle configuration (demande avant de remplacer l'ancienne)
+```
+
+La passerelle doit ensuite être adoptée de nouveau : supprimez-la dans UniFi, adoptez-la, contrôlez avec
+`sudo tuxgate plan` puis lancez `sudo tuxgate enable`. Sans les menus :
+`sudo tuxgate setup --lan ens37 --wan ens33 --wan2 ens38`, avec en plus `--controller <adresse>`.
+`ip -br link` liste les interfaces.
+
 ## Ce qui est appliqué
 
 Réseaux et VLAN, DHCP (avec les options personnalisées, le démarrage PXE et la vérification de conflit : une valeur

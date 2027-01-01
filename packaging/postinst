@@ -6,6 +6,13 @@ if [ "$1" = configure ]; then
     db_get tuxgate/gateway
     mkdir -p /etc/tuxgate
     echo "$RET" > /etc/tuxgate/model
+    # Interfaces chosen in the menus, proposed by "tuxgate setup"
+    : > /etc/tuxgate/interfaces
+    for role in lan wan wan2; do
+        if db_get "tuxgate/$role" && [ -n "$RET" ]; then
+            echo "$role=$RET" >> /etc/tuxgate/interfaces
+        fi
+    done
     db_stop
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload

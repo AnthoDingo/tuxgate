@@ -1423,6 +1423,15 @@ class Setup(unittest.TestCase):
         self.assertEqual([(p['ifname'], p['type']) for p in two['emulated']],
                          [('eth0', 'lan'), ('eth4', 'wan'), ('eth6', 'wan')])  # WAN1 comes first
 
+    def test_the_interfaces_chosen_at_installation_are_used(self):
+        with open(os.path.join(self.tmp.name, 'interfaces'), 'w') as f:
+            f.write('lan=lan0\nwan=wan0\nwan2=gone9\n')
+        cfg, _ = self.setup(wan=None, lan=None)
+        self.assertEqual(cfg.ports, {'eth0': 'lan0', 'eth1': 'wan0'})
+        # the command line wins, even when it gives a card another role than the menu did
+        cfg, _ = self.setup(wan='lan0', lan='wan1')
+        self.assertEqual(cfg.ports, {'eth0': 'wan1', 'eth1': 'lan0'})
+
     def test_one_wan_is_unchanged(self):
         cfg, emu = self.setup()
         self.assertEqual((cfg.wan, cfg.wan2, cfg.lan, cfg.ports), ('eth1', '', 'eth0', {'eth0': 'lan0', 'eth1': 'wan0'}))

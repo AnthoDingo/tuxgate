@@ -140,8 +140,10 @@ l'ordre de priorité d'UniFi, au moyen de deux routes (`0.0.0.0/1` et `128.0.0.0
 du système. Un lien est déclaré hors service après 3 sondes en échec et rétabli après 5 réussies ; ces seuils
 diffèrent de ceux d'UniFi. La Gateway Lite émulée n'a qu'un port WAN : un contrôleur ne lui envoie pas de second
 WAN. `tuxgate setup --wan2 <interface>` présente à la place une Gateway Fiber (UXG-Fiber) : le WAN1 est `eth4`, le WAN2
-`eth6` (`[general] wan` et `wan2`, ainsi que `[ports]`, sont écrits pour vous). UniFi Network 11.1.65 l'adopte ; on n'a
-pas vérifié qu'il envoie ensuite les deux WAN. Son port LAN `eth5` n'a pas d'interface Linux, ce que `plan` signale.
+`eth5` (`[general] wan` et `wan2`, ainsi que `[ports]`, sont écrits pour vous ; une installation faite quand le WAN2
+était `eth6` doit relancer `tuxgate setup`). UniFi Network 11.1.69 l'adopte, puis configure `eth5` comme second WAN.
+La seconde interface doit avoir un lien avant de définir le WAN2 dans UniFi : un port sans lien est annoncé débranché,
+et le contrôleur refuse de le réattribuer en WAN. Ses autres ports n'ont pas d'interface Linux, ce que `plan` signale.
 Le journal de démarrage de l'émulateur signale que le WAN n'est pas sur `eth1` ; cet avertissement est normal ici.
 
 À l'installation, le paquet demande quelle passerelle présenter : Gateway Lite (un WAN, par défaut) ou Gateway Fiber

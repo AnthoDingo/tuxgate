@@ -555,13 +555,13 @@ class ClientTraffic(Base):
 
 class PortTable(unittest.TestCase):
     def table(self):
-        return [{'ifname': name, 'port_idx': i + 1, 'up': True} for i, name in enumerate(('eth0', 'eth4', 'eth6'))]
+        return [{'ifname': name, 'port_idx': i + 1, 'up': True} for i, name in enumerate(('eth0', 'eth4', 'eth5'))]
 
     def test_the_gateway_fiber_numbers_its_ports_like_the_hardware(self):
         table = self.table()
         with mock.patch.object(ports, '_unplugged', lambda interface: interface == 'ens38'):
             payload = {'port_table': table}
-            ports.correct(payload, 'UXGA6AA', {'eth0': 'switch0', 'eth4': 'ens33', 'eth6': 'ens38'})
+            ports.correct(payload, 'UXGA6AA', {'eth0': 'switch0', 'eth4': 'ens33', 'eth5': 'ens38'})
         self.assertEqual(payload['usg_caps'], 1 << 21)
         self.assertEqual([(p['ifname'], p['port_idx']) for p in table], [('eth%d' % i, i + 1) for i in range(7)])
         self.assertEqual([p['ifname'] for p in table if p['up']], ['eth0', 'eth4'])
@@ -1418,10 +1418,10 @@ class Setup(unittest.TestCase):
         lite = cli.layout('lan0', 'wan0')
         self.assertEqual((lite['wan'], lite['device'], lite['ports']), ('eth1', 'UXG', {'eth0': 'lan0', 'eth1': 'wan0'}))
         two = cli.layout('lan0', 'wan0', 'wan1')
-        self.assertEqual((two['wan'], two['wan2'], two['device']), ('eth4', 'eth6', 'UXGA6AA'))
-        self.assertEqual(two['ports'], {'eth0': 'lan0', 'eth4': 'wan0', 'eth6': 'wan1'})
+        self.assertEqual((two['wan'], two['wan2'], two['device']), ('eth4', 'eth5', 'UXGA6AA'))
+        self.assertEqual(two['ports'], {'eth0': 'lan0', 'eth4': 'wan0', 'eth5': 'wan1'})
         self.assertEqual([(p['ifname'], p['type']) for p in two['emulated']],
-                         [('eth0', 'lan'), ('eth4', 'wan'), ('eth6', 'wan')])  # WAN1 comes first
+                         [('eth0', 'lan'), ('eth4', 'wan'), ('eth5', 'wan')])  # WAN1 comes first
 
     def test_the_interfaces_chosen_at_installation_are_used(self):
         with open(os.path.join(self.tmp.name, 'interfaces'), 'w') as f:
@@ -1442,19 +1442,19 @@ class Setup(unittest.TestCase):
 
     def test_two_wans(self):
         cfg, emu = self.setup(wan2='wan1')
-        self.assertEqual((cfg.wan, cfg.wan2, cfg.lan), ('eth4', 'eth6', 'eth0'))
-        self.assertEqual(cfg.ports, {'eth0': 'lan0', 'eth4': 'wan0', 'eth6': 'wan1'})
+        self.assertEqual((cfg.wan, cfg.wan2, cfg.lan), ('eth4', 'eth5', 'eth0'))
+        self.assertEqual(cfg.ports, {'eth0': 'lan0', 'eth4': 'wan0', 'eth5': 'wan1'})
         self.assertIn('device = UXGA6AA\ndevice_display = Gateway Fiber\nfirmware = 6.0.19.36570\nports = ', emu)
         ports = json.loads(re.search(r'^ports = (.*)$', emu, re.M).group(1))
         self.assertEqual([(p['ifname'], p['realif']) for p in ports],
-                         [('eth0', 'lan0'), ('eth4', 'wan0'), ('eth6', 'wan1')])
+                         [('eth0', 'lan0'), ('eth4', 'wan0'), ('eth5', 'wan1')])
 
     def test_the_model_chosen_at_installation(self):
         with open(os.path.join(os.path.dirname(self.conf), 'model'), 'w') as f:
             f.write('fiber\n')
         with mock.patch('builtins.input', return_value='wan1'):
             cfg, emu = self.setup()
-        self.assertEqual(cfg.wan2, 'eth6')
+        self.assertEqual(cfg.wan2, 'eth5')
         self.assertIn('device = UXGA6AA', emu)
         with mock.patch('builtins.input', side_effect=EOFError), self.assertRaises(SystemExit):
             self.setup()

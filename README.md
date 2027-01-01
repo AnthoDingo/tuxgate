@@ -134,8 +134,10 @@ every WAN and sends the traffic through the first healthy one, by UniFi priority
 and `128.0.0.0/1`) that leave the system's routes untouched. A link goes down after 3 failed probes and comes back
 after 5 successful ones; these thresholds differ from UniFi's. The emulated Gateway Lite has a single WAN port, so
 a controller does not send a second WAN for it. `tuxgate setup --wan2 <interface>` presents instead the model of
-a Gateway Fiber (UXG-Fiber): WAN1 is `eth4`, WAN2 is `eth6` (`[general] wan` and `wan2`, and `[ports]` are written for
-you). UniFi Network 11.1.65 adopts it; that it then sends both WANs has not been checked. Its LAN port `eth5` has no
+a Gateway Fiber (UXG-Fiber): WAN1 is `eth4`, WAN2 is `eth5` (`[general] wan` and `wan2`, and `[ports]` are written for
+you; an installation made when WAN2 was `eth6` must run `tuxgate setup` again). UniFi Network 11.1.69 adopts it and
+then configures `eth5` as the second WAN. The second interface needs a link before WAN2 is set in UniFi: a port
+without a link is announced unplugged, and the controller refuses to remap it to a WAN. Its other ports have no
 Linux interface, which `plan` reports. The emulator's own start-up log warns that the WAN is not on `eth1`; that
 warning is expected here.
 

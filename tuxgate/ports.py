@@ -1,7 +1,7 @@
 """Port table of the emulated gateway, as the controller expects it from the real hardware.
 
 The controller identifies ports by their index, and the emulator numbers only the configured ones 1, 2, 3: on a
-Gateway Fiber, WAN1 (eth4) and WAN2 (eth6) were then taken for LAN ports and WAN2 could not be set up.
+Gateway Fiber, WAN1 (eth4) and WAN2 (eth5) were then taken for LAN ports and WAN2 could not be set up.
 """
 import os
 

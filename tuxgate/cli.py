@@ -84,8 +84,9 @@ def layout(lan, wan, wan2=''):
     """What "setup" writes for the emulated gateway: its model, and how its ports map to Linux interfaces.
 
     Without a second WAN it is the emulator's Gateway Lite (eth0 = LAN, eth1 = WAN). With one it presents a Gateway
-    Fiber (UXG-Fiber), whose ports are named as in its UniFi configuration: WAN1 is eth4 and WAN2 is eth6. A Cloud
-    Gateway cannot be used here: the controller never offers to adopt one.
+    Fiber (UXG-Fiber), whose ports are named as in its UniFi configuration: WAN1 is eth4 and WAN2 is eth5 (the
+    controller configures eth5 as the second WAN; eth6 is the SFP+ LAN port). A Cloud Gateway cannot be used here:
+    the controller never offers to adopt one.
     -> {'wan': name of the WAN in [ports], 'wan2', 'ports': {emulated name: Linux interface} for gw.conf,
         'emulated': port list of the emulator, 'device', 'display'}"""
     if not wan2:
@@ -93,12 +94,12 @@ def layout(lan, wan, wan2=''):
                 'ports': {'eth0': lan, 'eth1': wan},
                 'emulated': [{'ifname': 'eth0', 'name': 'LAN', 'type': 'lan', 'realif': lan},
                              {'ifname': 'eth1', 'name': 'WAN', 'type': 'wan', 'realif': wan}]}
-    return {'wan': 'eth4', 'wan2': 'eth6', 'device': 'UXGA6AA', 'display': 'Gateway Fiber',
-            'ports': {'eth0': lan, 'eth4': wan, 'eth6': wan2},
+    return {'wan': 'eth4', 'wan2': 'eth5', 'device': 'UXGA6AA', 'display': 'Gateway Fiber',
+            'ports': {'eth0': lan, 'eth4': wan, 'eth5': wan2},
             # the first WAN listed is the one the emulator reports routes and gateways for
             'emulated': [{'ifname': 'eth0', 'name': 'LAN', 'type': 'lan', 'realif': lan},
                          {'ifname': 'eth4', 'name': 'WAN', 'type': 'wan', 'realif': wan},
-                         {'ifname': 'eth6', 'name': 'WAN2', 'type': 'wan', 'realif': wan2}]}
+                         {'ifname': 'eth5', 'name': 'WAN2', 'type': 'wan', 'realif': wan2}]}
 
 
 def packaged_model():

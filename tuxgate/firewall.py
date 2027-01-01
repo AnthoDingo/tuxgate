@@ -82,8 +82,9 @@ def _comment(rule):
 
 
 class Firewall:
-    def __init__(self, udapi, cfg, ifmap, live, warnings, policy=None, upnp=None):
+    def __init__(self, udapi, cfg, ifmap, live, warnings, policy=None, upnp=None, clamp=None):
         self.u, self.cfg, self.ifmap, self.live, self.warn = udapi, cfg, ifmap, live, warnings
+        self.clamp = sorted(clamp or [])  # tunnel interfaces whose TCP MSS follows the path MTU
         self.policy = policy or {'rules': [], 'tables': {}}  # policy routing (see pbr.py)
         self.upnp = upnp   # {'wan': device}: chains miniupnpd fills (see lan.py)
         self.ids = {}      # (préfixe, nom UniFi) -> identifiant nft
@@ -439,6 +440,12 @@ class Firewall:
         if marks:
             out += ['  chain pbr_mark {', '    type filter hook prerouting priority mangle; policy accept;']
             out += ['    ' + x for x in marks] + ['  }']
+        if self.clamp:
+            # TCP handshakes crossing a tunnel advertise an MSS that fits the route's MTU (clampMSSToPMTU)
+            names = ', '.join('"%s"' % n for n in self.clamp)
+            out += ['  chain mss_clamp {', '    type filter hook forward priority mangle; policy accept;']
+            out += ['    %s { %s } tcp flags syn tcp option maxseg size set rt mtu' % (w, names)
+                    for w in ('iifname', 'oifname')] + ['  }']
         if countries:
             # downloaded on first use, unless gw.conf names its own file
             if getattr(self.cfg, 'geoip_download', False) and not os.path.exists(self.cfg.geoip_database):

@@ -64,7 +64,8 @@ class Plan:
             for key in ('v6', 'all6') if link.get('addrs6') else ():  # added to the ones already present
                 entry[key] = sorted(set(entry.get(key, [])) | set(link['addrs6']))
         self.policy = pbr.wanted(udapi, cfg, self.links, self.warnings)
-        fw = firewall.Firewall(udapi, cfg, self.ifmap, live, self.warnings, self.policy, self.lan['upnp'])
+        fw = firewall.Firewall(udapi, cfg, self.ifmap, live, self.warnings, self.policy, self.lan['upnp'],
+                               [x['name'] for x in self.links if x.get('clamp')])
         self.nft = fw.render()
         self.dynamic = fw.dynamic
         leases = cfg.path_in_state('dnsmasq.leases')

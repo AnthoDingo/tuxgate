@@ -89,7 +89,8 @@ def _build(name, prefix, vpn, warnings):
         if p.get('persistentKeepAlive'):
             lines.append('PersistentKeepalive = %d' % _port(p['persistentKeepAlive'], 'keepalive'))
     return {'name': name, 'kind': 'wireguard', 'addrs': addrs, 'conf': '\n'.join(lines) + '\n',
-            'allowed': allowed, 'port': port, 'peers': len(peers), 'client': client}
+            'allowed': allowed, 'port': port, 'peers': len(peers), 'client': client,
+            'clamp': (vpn.get('tunnelMSSClamping') or {}).get('clampMSSToPMTU') is True}
 
 
 def wanted(udapi, warnings):

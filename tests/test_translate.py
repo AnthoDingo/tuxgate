@@ -535,6 +535,31 @@ class Vpn(Base):
     def links(self):
         return {x['name']: x for x in self.plan().links}
 
+    def clamp_lines(self):
+        return [x.strip() for x in self.plan().nft.splitlines() if 'maxseg' in x]
+
+    def test_mss_clamping(self):
+        self.assertEqual(self.clamp_lines(), [
+            'iifname { "wgsrv1" } tcp flags syn tcp option maxseg size set rt mtu',
+            'oifname { "wgsrv1" } tcp flags syn tcp option maxseg size set rt mtu'])
+        self.assertIn('type filter hook forward priority mangle', self.plan().nft)
+
+    def test_mss_clamping_only_where_asked(self):
+        self.u['vpn/wireguard/servers'][0]['tunnelMSSClamping'] = {'clampMSSToPMTU': False}
+        self.assertEqual(self.clamp_lines(), [])
+        self.assertNotIn('mss_clamp', self.plan().nft)
+        del self.u['vpn/wireguard/servers'][0]['tunnelMSSClamping']
+        self.assertEqual(self.clamp_lines(), [])
+        for bad in ('true', 1, 'yes', None):  # only a real boolean enables it
+            self.u['vpn/wireguard/servers'][0]['tunnelMSSClamping'] = {'clampMSSToPMTU': bad}
+            self.assertEqual(self.clamp_lines(), [], bad)
+
+    def test_mss_clamping_covers_every_enabled_tunnel(self):
+        self.u['vpn/wireguard/clients'][0]['tunnelMSSClamping'] = {'clampMSSToPMTU': True}
+        self.u['vpn/wireguard/clients'][1]['tunnelMSSClamping'] = {'clampMSSToPMTU': True}  # disabled: no interface
+        self.assertEqual(self.clamp_lines()[0],
+                         'iifname { "wgclt2", "wgsrv1" } tcp flags syn tcp option maxseg size set rt mtu')
+
     def reconcile(self, fail=None, rules=None, state=None):
         """Rejoue net.reconcile sur les seuls liens WireGuard, avec un système simulé.
         `rules` : règles « ip rule » déjà présentes ; `state` : état persistant précédent."""

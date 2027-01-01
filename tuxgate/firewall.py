@@ -11,8 +11,8 @@ BASE = {'INPUT': 'input', 'FORWARD': 'forward', 'OUTPUT': 'output'}
 RULE_KEYS = {'id', 'target', 'description', 'enabled', 'log', 'originId', 'ipVersion', 'protocol', 'source',
              'destination', 'inInterface', 'outInterface', 'connectionState', 'icmpType', 'icmpv6Type',
              'chain', 'translation', 'negateInInterface', 'negateOutInterface', 'triggerTag'}
-# Étiquette qui relie une règle à l'objet UniFi qui l'a générée : sans effet sur le filtrage, mais acceptée
-# seulement sous cette forme exacte (tous les critères restent dans les autres champs de la règle)
+# Label tying a rule to the UniFi object that generated it: no effect on filtering, but only accepted in
+# this exact form (every match criterion stays in the other fields of the rule)
 TAG_TYPES = {'PREDEF_FW_RULE', 'TRAFFIC_ROUTE'}
 TAG_ID = re.compile(r'(?i)[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 END_KEYS = {'address', 'port', 'sets', 'mac'}
@@ -27,10 +27,10 @@ ICMP6 = {'destination-unreachable': 1, 'packet-too-big': 2, 'time-exceeded': 3, 
          'neighbor-solicitation': 135, 'neighbour-solicitation': 135, 'neighbor-advertisement': 136,
          'neighbour-advertisement': 136, 'redirect': 137, 'ping': 128, 'pong': 129}
 STATES = {'new', 'established', 'related', 'invalid', 'untracked'}
-# Listes liées aux adresses d'une interface. ALL_ : toutes les portées (adresses de lien comprises), sans
-# « ALL_ » : portée globale seulement
+# Sets tied to an interface's addresses. ALL_: every scope (link addresses included); without "ALL_":
+# global scope only
 LIVE_SET = re.compile(r'^((?:ALL_)?(?:ADDR|NET))v([46])_(.+)$')
-WILDCARD = re.compile(r'[A-Za-z][A-Za-z0-9_.@-]{0,13}')  # préfixe d'interface : jamais vide, jamais « * »
+WILDCARD = re.compile(r'[A-Za-z][A-Za-z0-9_.@-]{0,13}')  # interface prefix: never empty, never "*"
 
 
 class Unsupported(Exception):
@@ -81,7 +81,7 @@ def _comment(rule):
 class Firewall:
     def __init__(self, udapi, cfg, ifmap, live, warnings, policy=None):
         self.u, self.cfg, self.ifmap, self.live, self.warn = udapi, cfg, ifmap, live, warnings
-        self.policy = policy or {'rules': [], 'tables': {}}  # routage par politique (voir pbr.py)
+        self.policy = policy or {'rules': [], 'tables': {}}  # policy routing (see pbr.py)
         self.ids = {}      # (préfixe, nom UniFi) -> identifiant nft
         self.sets = {}     # nom UniFi -> (type, {4: [...], 6: [...]} ou liste)
         self.dynamic = {}  # identifiant nft -> (genre, famille, interface Linux)
@@ -170,13 +170,13 @@ class Firewall:
     # --- règles ---------------------------------------------------------
     def _iface(self, value, negate=False):
         neg, name = _neg((value or {}).get('id'))
-        if negate:  # négation par indicateur séparé (UniFi récent) ; sans interface ou doublée, elle est ambiguë
+        if negate:  # negation through a separate flag (recent UniFi); without an interface, or doubled, it is ambiguous
             if neg or not value:
-                raise Unsupported('négation d\'interface ambiguë')
+                raise Unsupported('ambiguous interface negation')
             neg = '!= '
-        if name.endswith('+'):  # joker iptables (wgsrv+, vti+...) -> joker nftables ; jamais un joker seul
+        if name.endswith('+'):  # iptables wildcard (wgsrv+, vti+...) -> nftables wildcard; never a lone wildcard
             if not WILDCARD.fullmatch(name[:-1]):
-                raise Unsupported('interface « %s »' % name[:30])
+                raise Unsupported('interface "%s"' % name[:30])
             return '%s"%s*"' % (neg, name[:-1])
         try:
             return '%s"%s"' % (neg, self.ifmap(name))
@@ -369,15 +369,15 @@ class Firewall:
         return pre, post
 
     def _marks(self):
-        """Marquage des paquets du routage par politique. Une règle intraduisible fait refuser : le trafic
-        prévu pour un tunnel sortirait sinon en clair par le WAN."""
+        """Packet marking for policy routing. A rule we cannot translate causes a refusal: traffic meant
+        for a tunnel would otherwise leave unencrypted through the WAN."""
         out = []
         for e in self.policy['rules']:
             try:
                 for m in self.matches(e['rule']):
                     out.append(('%s counter meta mark set 0x%08x%s' % (m, e['mark'], _comment(e['rule']))).lstrip())
             except Unsupported as ex:
-                raise Refused('routage par politique « %s » : %s non géré'
+                raise Refused('policy routing "%s": %s not handled'
                               % (str(e['rule'].get('description') or e['rule'].get('id'))[:60], ex))
         return out
 

@@ -404,8 +404,8 @@ class Vpn(Base):
         plan = self.plan()
         text = plan.describe() + '\n'.join(plan.warnings)
         self.assertNotIn(KEY, text)
-        self.assertIn('WireGuard serveur port 51820, 2 pair(s)', text)
-        self.assertIn('WireGuard client, 1 pair(s)', text)
+        self.assertIn('WireGuard server port 51820, 2 peer(s)', text)
+        self.assertIn('WireGuard client, 1 peer(s)', text)
 
     def test_unmanaged_vpn_is_reported(self):
         self.assertFalse(any('Teleport' in w or 'IPsec' in w for w in self.plan().warnings))
@@ -490,7 +490,7 @@ class Ipv6(Base):
     def test_prefix_delegation_is_left_to_the_system(self):
         br20 = next(i for i in self.u['interfaces'] if i['identification']['id'] == 'br20')
         br20['ipv6'] = {'dhcp6PDUseSize': 64, 'dhcp6PDUseFromInterface': 'eth1'}
-        self.assertTrue(any('délégation de préfixe' in w and 'br20' in w for w in self.plan().warnings))
+        self.assertTrue(any('prefix delegation' in w and 'br20' in w for w in self.plan().warnings))
 
     def test_router_advertisement(self):
         plan = self.plan()
@@ -542,7 +542,7 @@ class Ipv6(Base):
                 plan.validate(tmp)
             self.assertNotIn('enable-ra', plan.dnsmasq)
             self.assertIn('dhcp-range=', plan.dnsmasq)  # le DHCP IPv4 reste appliqué
-            self.assertTrue(any('refuse les annonces' in w for w in plan.warnings))
+            self.assertTrue(any('rejects the router advertisements' in w for w in plan.warnings))
             self.assertEqual(os.listdir(tmp), [])
 
             def always_fails(cmd, check=True, stdin=None):

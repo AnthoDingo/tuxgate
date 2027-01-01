@@ -57,7 +57,7 @@ class Plan:
         for link in self.links:  # adresses futures des réseaux locaux
             entry = live.setdefault(link['name'], {'v6': []})
             entry.update(v4=link['addrs'], all4=link['addrs'])
-            for key in ('v6', 'all6') if link.get('addrs6') else ():  # s'ajoutent à celles déjà présentes
+            for key in ('v6', 'all6') if link.get('addrs6') else ():  # added to the ones already present
                 entry[key] = sorted(set(entry.get(key, [])) | set(link['addrs6']))
         self.policy = pbr.wanted(udapi, cfg, self.links, self.warnings)
         fw = firewall.Firewall(udapi, cfg, self.ifmap, live, self.warnings, self.policy)
@@ -65,7 +65,7 @@ class Plan:
         self.dynamic = fw.dynamic
         leases = cfg.path_in_state('dnsmasq.leases')
         self.dnsmasq = dns.render(udapi, self.ifmap, leases, self.warnings)
-        # repli : si dnsmasq refuse les annonces IPv6 (syntaxe non vérifiée partout), le reste reste appliqué
+        # fallback: if dnsmasq rejects the IPv6 advertisements (syntax not verified everywhere), the rest still applies
         self.dnsmasq_no_ra = dns.render(udapi, self.ifmap, leases, [], ipv6=False)
         try:
             self.wan_dev = self.ifmap(cfg.wan)
@@ -90,15 +90,15 @@ class Plan:
 
     def validate(self, state_dir):
         if any(x['kind'] == 'wireguard' for x in self.links) and not shutil.which('wg'):
-            raise net.NetError('« wg » introuvable : installez wireguard-tools')
+            raise net.NetError('"wg" not found: install wireguard-tools')
         net.run(['nft', '-c', '-f', '-'], stdin=self.nft)
         try:
             self._test_dnsmasq(state_dir, self.dnsmasq)
         except net.NetError as e:
             if 'enable-ra' not in (self.dnsmasq or ''):
                 raise
-            self._test_dnsmasq(state_dir, self.dnsmasq_no_ra)  # refusé aussi : l'erreur ne vient pas de l'IPv6
-            self.warnings.append('IPv6 : dnsmasq refuse les annonces de routeur, elles sont désactivées (%s)'
+            self._test_dnsmasq(state_dir, self.dnsmasq_no_ra)  # rejected too: the error is not about IPv6
+            self.warnings.append('IPv6: dnsmasq rejects the router advertisements, they are disabled (%s)'
                                  % ' '.join(str(e).split())[-120:])
             self.dnsmasq = self.dnsmasq_no_ra
 
@@ -114,8 +114,9 @@ class Plan:
 
     @property
     def sysctl(self):
-        """Réglages du noyau : routage IPv6 dès qu'un réseau local en a besoin (adresse ou annonces).
-        accept_ra=2 sur le WAN : sans lui, le routage ferait ignorer les annonces que le WAN reçoit."""
+        """Kernel settings: IPv6 forwarding as soon as a local network needs it (address or advertisements).
+        accept_ra=2 on the WAN: without it, enabling forwarding would make the kernel ignore the router
+        advertisements the WAN receives."""
         if not (any(x.get('addrs6') for x in self.links) or 'enable-ra' in (self.dnsmasq or '')):
             return {}
         out = {'net/ipv6/conf/all/forwarding': '1'}
@@ -128,8 +129,8 @@ class Plan:
         for x in self.links:
             if x['kind'] == 'vlan':
                 what = 'VLAN %d sur %s' % (x['vid'], x['parent'])
-            elif x['kind'] == 'wireguard':  # jamais la clé : seulement le rôle, le port et le nombre de pairs
-                what = 'WireGuard %s, %d pair(s)' % (('client' if x['client'] else 'serveur port %d' % x['port']),
+            elif x['kind'] == 'wireguard':  # never the key: only the role, the port and the number of peers
+                what = 'WireGuard %s, %d peer(s)' % (('client' if x['client'] else 'server port %d' % x['port']),
                                                      x['peers'])
             else:
                 what = 'pont de %s' % (', '.join(x['members']) or '(aucun port)')
@@ -137,8 +138,8 @@ class Plan:
         out.append('Routes :')
         out += ['  ' + ' '.join(r) for r in self.routes] or ['  (aucune)']
         if self.policy['tables']:
-            out.append('Routage par politique :')
-            out += ['  table %d -> %s%s' % (t, v['dev'], ' (strict : blocage si le VPN tombe)' if v['strict'] else '')
+            out.append('Policy routing:')
+            out += ['  table %d -> %s%s' % (t, v['dev'], ' (strict: blocked if the VPN goes down)' if v['strict'] else '')
                     for t, v in sorted(self.policy['tables'].items())]
         out.append('Pare-feu : %d règles nftables' % self.nft.count(' counter '))
         out.append('DHCP : %d plages, %d baux fixes' % ((self.dnsmasq or '').count('\ndhcp-range='),

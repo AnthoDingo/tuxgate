@@ -72,7 +72,7 @@ def wanted(udapi, cfg, warnings):
             if a.get('version') != 'v4':
                 ip6 = ipaddress.ip_interface(a['cidr']) if a.get('type') == 'static' and a.get('cidr') else None
                 if ip6 is not None and not is_wan and ip6.version == 6 and not ip6.ip.is_link_local:
-                    v6.append(str(ip6))  # le préfixe est annoncé, les adresses des autres ne sont jamais retirées
+                    v6.append(str(ip6))  # the prefix is advertised; addresses added by anything else are never removed
                 else:
                     warnings.append('%s : adresse IPv6 non gérée' % uid)
             elif a.get('type') == 'static':
@@ -86,8 +86,8 @@ def wanted(udapi, cfg, warnings):
         if kind == 'loopback' or not enabled:
             continue
         if (i.get('ipv6') or {}).get('dhcp6PDUseFromInterface'):
-            warnings.append('%s : délégation de préfixe IPv6 : le système doit fournir le préfixe (client '
-                            'DHCPv6-PD sur le WAN), tuxgate annonce le /64 présent sur l\'interface' % uid)
+            warnings.append('%s: IPv6 prefix delegation: the system must provide the prefix (DHCPv6-PD client '
+                            'on the WAN), tuxgate advertises the /64 present on the interface' % uid)
         if kind == 'ethernet':
             if uid not in cfg.ports:
                 warnings.append('%s : port sans interface dans [ports], ignoré' % uid)
@@ -147,8 +147,8 @@ def _json(cmd):
 
 
 def live():
-    """{interface: {mac, kind, master, v4, v6: [cidr] de portée globale ; all4, all6: [cidr] de toute portée
-    sauf « host » (adresses de lien comprises), pour les listes ALL_* du pare-feu}"""
+    """{interface: {mac, kind, master, v4, v6: [cidr] of global scope; all4, all6: [cidr] of any scope
+    except "host" (link addresses included), for the firewall's ALL_* sets}"""
     res = {}
     for i in _json(['ip', '-d', '-j', 'addr', 'show']):
         if not i.get('ifname'):
@@ -166,7 +166,7 @@ def live():
 
 
 def _our_rules(check):
-    """{(priorité, marque, table): règle} des règles « ip rule » de la plage de priorités réservée à tuxgate."""
+    """{(priority, mark, table): rule} of the "ip rule" entries in the priority range reserved for tuxgate."""
     res = run(['ip', '-j', '-4', 'rule', 'show'], check=check)
     try:
         rules = json.loads(res.stdout) if res.stdout.strip() else []
@@ -188,12 +188,12 @@ def _del_rule(key):
 
 
 def _policy(policy, state):
-    """Tables de routage et règles « ip rule » du routage par politique. -> échecs non fatals."""
+    """Routing tables and "ip rule" entries of policy routing. -> non-fatal failures."""
     tables, failed = (policy or {}).get('tables') or {}, []
     for t, info in sorted(tables.items()):
         table, hole = str(t), ['blackhole', 'default', 'metric', str(pbr.BLACKHOLE_METRIC), 'table', str(t),
                                'proto', ROUTE_PROTO]
-        if info['strict']:  # trou noir d'abord : jamais de fenêtre où le trafic sortirait en clair
+        if info['strict']:  # blackhole first: never a window where the traffic would leave unencrypted
             run(['ip', 'route', 'replace'] + hole)
         else:
             run(['ip', 'route', 'del'] + hole, check=False)
@@ -203,7 +203,7 @@ def _policy(policy, state):
             failed.append('table %s : %s' % (table, res.stderr.strip()))
     wanted = pbr.ip_rules(policy)
     have = _our_rules(check=True)
-    for pref, mark, t in wanted:  # ajouter avant de retirer : le routage n'est jamais interrompu
+    for pref, mark, t in wanted:  # add before removing: routing is never interrupted
         if (pref, mark, str(t)) not in have:
             run(['ip', 'rule', 'add', 'pref', str(pref), 'fwmark', '0x%x' % mark, 'table', str(t)])
     keep = {(p, m, str(t)) for p, m, t in wanted}
@@ -217,11 +217,11 @@ def _policy(policy, state):
 
 
 def _sysctl(wanted, state):
-    """Réglages du noyau (IPv6) ; les valeurs d'origine sont mémorisées pour `restore`. -> échecs non fatals."""
+    """Kernel settings (IPv6); the original values are saved for `restore`. -> non-fatal failures."""
     saved, failed = state.setdefault('sysctl', {}), []
-    for key in [k for k in saved if k not in wanted]:  # plus voulu : on rend la valeur d'origine
+    for key in [k for k in saved if k not in wanted]:  # no longer wanted: give the original value back
         run(['sysctl', '-qw', '%s=%s' % (key, saved.pop(key))], check=False)
-    # accept_ra du WAN avant le routage : sinon l'activation du routage coupe les annonces reçues par le WAN
+    # the WAN's accept_ra before forwarding: otherwise enabling forwarding drops the advertisements the WAN gets
     for key, value in sorted(wanted.items(), key=lambda kv: ('accept_ra' not in kv[0], kv[0])):
         if key not in saved:
             cur = run(['sysctl', '-n', key], check=False)
@@ -234,7 +234,7 @@ def _sysctl(wanted, state):
 
 
 def reconcile(links, routes, state, log, policy=None, sysctl=None):
-    """Amène le système à l'état voulu. `state` (dict persistant) : created, original, tables, addrs6, sysctl."""
+    """Bring the system to the wanted state. `state` (persistent dict): created, original, tables, addrs6, sysctl."""
     now = live()
     created = state.setdefault('created', [])
     original = state.setdefault('original', {})
@@ -270,13 +270,13 @@ def reconcile(links, routes, state, log, policy=None, sysctl=None):
             if name not in created:
                 created.append(name)
         if link['kind'] == 'wireguard':
-            # syncconf ne touche que ce qui change : les tunnels établis ne sont pas coupés
+            # syncconf only touches what changes: established tunnels are not cut
             res = run(['wg', 'syncconf', name, '/dev/stdin'], check=False, stdin=link['conf'])
             if res.returncode:
                 msg = '%s : %s' % (name, (res.stderr or res.stdout).strip())
                 if not link['client']:
                     raise NetError(msg)
-                failed.append(msg)  # un client dont le serveur ne se résout pas ne doit pas tout bloquer
+                failed.append(msg)  # a client whose server does not resolve must not block everything
         if link['kind'] == 'bridge':
             for m in link['members']:
                 cur = live()
@@ -299,8 +299,8 @@ def reconcile(links, routes, state, log, policy=None, sysctl=None):
         for a in link['addrs']:
             if a not in have:
                 run(['ip', 'addr', 'add', a] + ([] if link['kind'] == 'wireguard' else ['brd', '+']) + ['dev', name])
-        # IPv6 : jamais d'adresse retirée qui ne vienne pas de nous (un client de délégation de préfixe
-        # du système peut avoir mis la sienne sur l'interface)
+        # IPv6: never remove an address that does not come from us (the system's prefix delegation
+        # client may have put its own on the interface)
         mine, want6, have6 = state.setdefault('addrs6', {}), link.get('addrs6', []), live()[name].get('v6', [])
         for a in want6:
             if a not in have6:

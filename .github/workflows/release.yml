@@ -1,0 +1,47 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+jobs:
+  deb:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      # Le tag fait foi : v1.0.0 produit tuxgate_1.0.0_all.deb
+      - name: Version
+        run: |
+          V=${GITHUB_REF_NAME#v}
+          if ! printf '%s' "$V" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; then
+            echo "::error::tag invalide, attendu vX.Y.Z"
+            exit 1
+          fi
+          sed -i "s/^__version__ = .*/__version__ = '$V'/" tuxgate/__init__.py
+          echo "VERSION=$V" >> "$GITHUB_ENV"
+
+      - name: Dépendances
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-psutil python3-pycryptodome nftables iproute2 dnsmasq-base
+
+      - name: Compilation
+        run: /usr/bin/python3 -m compileall -q tuxgate vendor
+
+      # root : nécessaire au test qui fait valider les règles par nft
+      - name: Tests
+        run: sudo /usr/bin/python3 -B -m unittest -v tests.test_translate
+
+      - name: Paquet
+        run: |
+          packaging/build.sh
+          dpkg-deb --info "dist/tuxgate_${VERSION}_all.deb"
+
+      - name: Release GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" "dist/tuxgate_${VERSION}_all.deb" --verify-tag --generate-notes

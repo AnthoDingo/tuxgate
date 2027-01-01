@@ -17,7 +17,7 @@ from tuxgate import cli, engine, firewall, geoip, ids, lan, net, pd, qos, switch
 from tuxgate import config as tg_config
 
 FIXTURE = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-10.6.111.json')
-RECENT = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-recent.json')
+RECENT = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-11.1.69.json')
 LIVE = net.live  # la vraie fonction : Base.setUp la remplace pendant les tests
 
 
@@ -1352,8 +1352,9 @@ class Setup(unittest.TestCase):
 
 
 class RecentController(unittest.TestCase):
-    """A configuration exported by a recent gateway (anonymised): WireGuard, policy routing, recent route format,
-    ALL_* lists, trigger tags. Nothing here may be weakened to make a test pass: a refusal is a finding."""
+    """A configuration exported by a gateway running UniFi Network 11.1.69 (anonymised, see fixtures/README.md):
+    WireGuard, policy routing, recent route format, ALL_* lists, trigger tags. Nothing here may be weakened to make
+    a test pass: a refusal is a finding."""
 
     PORTS = {'eth0': 'lan0', 'eth1': 'lan1', 'eth2': 'lan2', 'eth3': 'lan3', 'eth4': 'lan4',
              'eth5': 'wan1', 'eth6': 'wan0'}
@@ -1405,6 +1406,24 @@ class RecentController(unittest.TestCase):
         self.assertFalse([w for w in plan.warnings if 'DNS record' in w])
         self.assertIn('interface-name=setup.ui.com,br0', plan.dnsmasq)
         self.assertIn('host-record=host1.lan,10.0.2.117', plan.dnsmasq)
+
+    def test_every_section_is_handled_or_reported(self):
+        """A section tuxgate does not know must never be dropped silently: it is a warning."""
+        plan = self.plan()
+        for name, value in self.d['udapi'].items():
+            if value and name not in engine.KNOWN:
+                self.assertIn('section « %s » non gérée' % name, plan.warnings, name)
+
+    def test_sections_of_10_6_are_still_there(self):
+        """11.1.69 only adds to what 10.6.111 sends: nothing tuxgate already reads was renamed or removed."""
+        with open(FIXTURE) as f:
+            old = set(json.load(f)['udapi'])
+        self.assertEqual(old - set(self.d['udapi']), set())
+
+    def test_wan_settings_are_reported_not_applied(self):
+        # the ISP-facing WAN carries DHCP options 60/77/90, a CoS and a MAC override: none is applied
+        warnings = self.plan().warnings
+        self.assertIn('eth6.832 : réglages WAN non appliqués, le WAN reste géré par le système', warnings)
 
     def test_wireguard(self):
         plan = self.plan()

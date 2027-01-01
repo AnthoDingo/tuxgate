@@ -204,7 +204,15 @@ class Ids(Base):
             calls.append(cmd[1])
             return types.SimpleNamespace(returncode=0, stdout='', stderr='')
 
-        with mock.patch.object(net, 'run', run), mock.patch.object(ids.shutil, 'which', return_value='/x'):
+        rules = os.path.join(tmp.name, 'suricata.rules')
+        with mock.patch.object(net, 'run', run), mock.patch.object(ids.shutil, 'which', return_value='/x'), \
+                mock.patch.object(ids, 'RULES', rules):
+            failed = ids.apply('--pcap=br0', env, lambda m: None, engine.write)  # no rules yet: fetched at once
+            self.assertEqual(calls, ['restart', 'start'])
+            self.assertIn('downloading', failed[0])
+            calls.clear()
+            os.unlink(env)
+            open(rules, 'w').close()
             for args in ('--pcap=br0', '--pcap=br0', None, None):
                 ids.apply(args, env, lambda m: None, engine.write)
         self.assertEqual(calls, ['restart', 'is-active', 'stop'])

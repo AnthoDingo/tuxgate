@@ -74,9 +74,10 @@ After replacing it, restart the tuxgate service. Without it, or with a setting o
 directions, the whole configuration is rejected.
 
 Intrusion detection: when IDS/IPS is enabled in UniFi, tuxgate runs Suricata on the chosen local networks, listening
-passively, as a UniFi gateway does in alert mode. Install it first (`apt install suricata suricata-update`, then
-`suricata-update` to fetch the rules, and again from time to time). Alerts go to `/var/log/suricata/`. **Nothing is
-blocked**: UniFi's blocking mode, its Tor and IP reputation block lists, suppressed signatures and the choice of rule
+passively, as a UniFi gateway does in alert mode. Nothing to set up: the package installs Suricata, downloads the
+rules when IDS/IPS is first enabled and updates them every day (`tuxgate-rules.timer`). The `suricata.service` of the
+distribution is disabled at installation unless its configuration was edited. Alerts go to `/var/log/suricata/`.
+**Nothing is blocked**: UniFi's blocking mode, its Tor and IP reputation block lists, suppressed signatures and the choice of rule
 categories are not applied (all the installed rules are used). Inspection costs CPU and memory.
 
 IPv6 on local networks: static addresses, and router advertisements (`ra-only` mode) sent by dnsmasq for the /64

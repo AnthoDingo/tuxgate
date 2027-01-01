@@ -1,8 +1,9 @@
 """Intrusion detection (services/idsIps) with the distribution's Suricata, listening passively.
 
 A UniFi gateway in "alert" mode runs Suricata on copies of the local networks' packets; tuxgate does the same, with
-Suricata's own configuration and the rules suricata-update maintains. Nothing is ever blocked here: what UniFi
-would block is reported as a warning, and a problem with Suricata never stops the rest of the configuration.
+Suricata's own configuration and the rules suricata-update maintains (daily, see tuxgate-rules.timer).
+Nothing is ever blocked here: what UniFi would block is reported as a warning, and a problem with Suricata never
+stops the rest of the configuration.
 """
 import os
 import shutil
@@ -10,6 +11,7 @@ import shutil
 from . import net
 
 SERVICE = 'tuxgate-suricata.service'
+RULES_SERVICE = 'tuxgate-rules.service'
 RULES = '/var/lib/suricata/rules/suricata.rules'
 
 
@@ -50,7 +52,7 @@ def apply(args, env_path, log, write):
         return []
     if not shutil.which('suricata'):
         return ['IDS/IPS: suricata is not installed, nothing is inspected']
-    failed = [] if os.path.exists(RULES) else ['IDS/IPS: no rules yet, run suricata-update then restart ' + SERVICE]
+    failed = []
     text = 'SURICATA_ARGS=%s\n' % args
     try:
         with open(env_path) as f:
@@ -58,11 +60,13 @@ def apply(args, env_path, log, write):
     except FileNotFoundError:
         same = False
     # loading the rules takes a while: a running Suricata with the same settings is left alone
-    if same and not net.run(['systemctl', 'is-active', '--quiet', SERVICE], check=False).returncode:
-        return failed
-    write(env_path, text)
-    log('IDS/IPS: starting Suricata')
-    res = net.run(['systemctl', 'restart', SERVICE], check=False)
-    if res.returncode:
-        failed.append('IDS/IPS: %s did not start: %s' % (SERVICE, res.stderr.strip()))
+    if not same or net.run(['systemctl', 'is-active', '--quiet', SERVICE], check=False).returncode:
+        write(env_path, text)
+        log('IDS/IPS: starting Suricata')
+        res = net.run(['systemctl', 'restart', SERVICE], check=False)
+        if res.returncode:
+            failed.append('IDS/IPS: %s did not start: %s' % (SERVICE, res.stderr.strip()))
+    if not os.path.exists(RULES):  # first use: do not wait for the timer
+        net.run(['systemctl', 'start', '--no-block', RULES_SERVICE], check=False)
+        failed.append('IDS/IPS: no rules yet, downloading them in the background (journalctl -u %s)' % RULES_SERVICE)
     return failed

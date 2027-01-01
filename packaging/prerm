@@ -6,5 +6,6 @@ if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
         tuxgate restore --yes || true
     fi
     systemctl disable --now tuxgate-inform.service tuxgate-apply.service \
-        tuxgate-dnsmasq.service tuxgate-suricata.service tuxgate-firewall.service || true
+        tuxgate-dnsmasq.service tuxgate-suricata.service \
+        tuxgate-rules.timer tuxgate-rules.service tuxgate-firewall.service || true
 fi

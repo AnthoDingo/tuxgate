@@ -6,6 +6,21 @@ if [ "$1" = configure ]; then
         if [ -n "$2" ]; then
             systemctl try-restart tuxgate-apply.service tuxgate-inform.service || true
         fi
+        # Daily IDS rule updates; they only download while IDS/IPS is enabled in UniFi
+        systemctl enable --now tuxgate-rules.timer || true
+        # The suricata package starts its own instance on eth0: tuxgate runs its own instead. Done once, and only
+        # if the configuration was never edited, so that an existing Suricata setup is left alone.
+        done_file=/var/lib/tuxgate/suricata.handled
+        if [ ! -e "$done_file" ]; then
+            shipped=$(dpkg-query -W -f='${Conffiles}\n' suricata 2>/dev/null \
+                | awk '$1 == "/etc/suricata/suricata.yaml" { print $2 }')
+            if [ -n "$shipped" ] \
+                    && [ "$(md5sum /etc/suricata/suricata.yaml 2>/dev/null | cut -d' ' -f1)" = "$shipped" ]; then
+                systemctl disable --now suricata.service || true
+            fi
+            mkdir -p -m 700 /var/lib/tuxgate
+            : > "$done_file"
+        fi
     fi
     if [ ! -e /etc/tuxgate/gw.conf ]; then
         echo "tuxgate : le réseau n'a pas été modifié. Étape suivante : sudo tuxgate setup"

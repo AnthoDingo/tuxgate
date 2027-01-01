@@ -74,9 +74,10 @@ sous `/var/lib/tuxgate/geoip.csv` (contenu gzip accepté), ou indiquez `database
 dans les deux sens, toute la configuration est refusée.
 
 Détection d'intrusion : quand l'IDS/IPS est activé dans UniFi, tuxgate lance Suricata sur les réseaux locaux choisis, en
-écoute passive, comme une passerelle UniFi en mode alerte. Installez-le d'abord (`apt install suricata suricata-update`,
-puis `suricata-update` pour récupérer les règles, à relancer de temps en temps). Les alertes vont dans
-`/var/log/suricata/`. **Rien n'est bloqué** : le mode blocage d'UniFi, ses listes de blocage Tor et de réputation IP, les
+écoute passive, comme une passerelle UniFi en mode alerte. Rien à préparer : le paquet installe Suricata, télécharge les
+règles à la première activation de l'IDS/IPS et les met à jour chaque jour (`tuxgate-rules.timer`). Le
+`suricata.service` de la distribution est désactivé à l'installation, sauf si sa configuration a été modifiée. Les
+alertes vont dans `/var/log/suricata/`. **Rien n'est bloqué** : le mode blocage d'UniFi, ses listes de blocage Tor et de réputation IP, les
 signatures ignorées et le choix des catégories de règles ne sont pas appliqués (toutes les règles installées servent).
 L'inspection consomme du processeur et de la mémoire.
 

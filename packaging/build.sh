@@ -8,7 +8,7 @@ L=$R/usr/lib/tuxgate; D=$R/usr/share/doc/tuxgate
 mkdir -p "$L" "$D" "$R/usr/lib/systemd/system" "$R/usr/bin" "$R/DEBIAN" dist
 cp -r tuxgate vendor/emulator vendor/shim "$L/"
 find "$L" -name __pycache__ -prune -exec rm -r {} +
-cp packaging/systemd/*.service "$R/usr/lib/systemd/system/"
+cp packaging/systemd/*.service packaging/systemd/*.timer "$R/usr/lib/systemd/system/"
 cat > "$R/usr/bin/tuxgate" <<'W'
 #!/bin/sh
 PYTHONPATH=/usr/lib/tuxgate exec /usr/bin/python3 -B -m tuxgate "$@"
@@ -24,9 +24,8 @@ Version: $V
 Architecture: all
 Maintainer: tuxgate <root@localhost>
 Installed-Size: $(du -sk "$R/usr" | cut -f1)
-Depends: python3 (>= 3.9), python3-psutil, python3-pycryptodome, nftables, iproute2, wireguard-tools, procps, dnsmasq-base, iputils-ping, conntrack, ca-certificates, systemd
+Depends: python3 (>= 3.9), python3-psutil, python3-pycryptodome, nftables, iproute2, wireguard-tools, procps, dnsmasq-base, iputils-ping, conntrack, ca-certificates, systemd, suricata, suricata-update
 Recommends: podman, slirp4netns, uidmap
-Suggests: suricata, suricata-update
 Section: net
 Priority: optional
 Description: Linux piloté comme une passerelle UniFi

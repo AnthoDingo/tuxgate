@@ -1,0 +1,11 @@
+[Unit]
+Description=tuxgate: update the intrusion detection rules (suricata-update)
+Wants=network-online.target
+After=network-online.target tuxgate-suricata.service
+# present only while IDS/IPS is enabled in UniFi
+ConditionPathExists=/var/lib/tuxgate/suricata.env
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/suricata-update
+ExecStartPost=/usr/bin/systemctl try-restart tuxgate-suricata.service

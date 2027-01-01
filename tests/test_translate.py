@@ -14,7 +14,7 @@ import unittest
 from ipaddress import ip_network
 from unittest import mock
 
-from tuxgate import cli, engine, firewall, geoip, ids, lan, net, pd, ports, presence, qos, switch, traffic, wan
+from tuxgate import cli, engine, firewall, geoip, ids, lan, net, pd, ports, presence, qos, switch, traffic, wan, wanif
 from tuxgate import config as tg_config
 
 FIXTURE = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-10.6.111.json')
@@ -1557,6 +1557,13 @@ class RecentController(unittest.TestCase):
             old = set(json.load(f)['udapi'])
         self.assertEqual(old - set(self.d['udapi']), set())
 
+    def test_the_fixed_wan_is_configured_by_tuxgate(self):
+        plan = self.plan()
+        self.assertEqual(plan.wanif, [{'dev': 'wan1', 'mode': 'static', 'addrs': ['10.0.1.254/24'],
+                                       'gateway': '10.0.1.1', 'metric': 200}])  # the VLAN WAN stays with the system
+        self.assertIn('WAN interfaces (systemd-networkd):', plan.describe())
+        self.assertNotIn('eth5 : réglages WAN non appliqués', ' '.join(plan.warnings))
+
     def test_wan_settings_are_reported_not_applied(self):
         # the ISP-facing WAN carries DHCP options 60/77/90, a CoS and a MAC override: none is applied
         warnings = self.plan().warnings
@@ -1820,6 +1827,151 @@ class WanFailover(Base):
         with mock.patch.object(net, 'run', fake_run):
             net.reconcile([], [], {}, lambda m: None)
         self.assertFalse([c for c in calls if c[:4] == ['ip', '-4', 'route', 'del']])
+
+class WanInterfaces(unittest.TestCase):
+    """The WANs that UniFi sets up as DHCP or with a fixed address are configured through systemd-networkd."""
+    PORTS = {'eth0': 'lan0', 'eth4': 'ens33', 'eth5': 'ens38'}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = os.path.join(self.tmp.name, 'network')
+        os.mkdir(self.dir)
+        self.ifupdown = os.path.join(self.tmp.name, 'interfaces')
+        self.calls, self.live, self.winner = [], {}, None
+        self.networkd, self.startable = 0, True  # exit code of "systemctl is-active systemd-networkd"
+        for p in (mock.patch.object(pd, 'NETWORKD_DIR', self.dir), mock.patch.object(wanif, 'NETWORKD_DIRS', (self.dir,)),
+                  mock.patch.object(wanif, 'IFUPDOWN_FILES', (self.ifupdown,)),
+                  mock.patch.object(wanif, 'NETPLAN_FILES', ()),
+                  mock.patch.object(net, 'live', side_effect=lambda: self.live),
+                  mock.patch.object(net, 'run', side_effect=self.fake_run)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def fake_run(self, cmd, check=True, stdin=None):
+        self.calls.append(cmd)
+        code, out = 0, ''
+        if cmd[:2] == ['systemctl', 'is-active']:
+            code = self.networkd if cmd[-1] == 'systemd-networkd' else 3  # NetworkManager is not running
+        elif cmd[:2] == ['systemctl', 'enable'] and self.startable:
+            self.networkd = 0
+        elif cmd[:2] == ['networkctl', 'status']:
+            ours = os.path.join(self.dir, '50-tuxgate-wan-%s.network' % cmd[-1])
+            out = json.dumps({'NetworkFile': self.winner or (ours if os.path.exists(ours) else '')})
+        return types.SimpleNamespace(returncode=code, stdout=out, stderr='')
+
+    def udapi(self):
+        def eth(uid, address):
+            return {'identification': {'id': uid, 'type': 'ethernet'}, 'status': {'enabled': True},
+                    'addresses': [address]}
+        return {'interfaces': [eth('eth4', {'type': 'dynamic', 'origin': 'dhcp', 'version': 'v4', 'cidr': None}),
+                               eth('eth5', {'type': 'static', 'cidr': '10.0.1.254/24', 'version': 'v4'})],
+                'services': {'wanFailover': {'enabled': True, 'failoverGroups': [], 'wanInterfaces': [
+                    {'interface': 'eth4', 'metric': 1, 'weight': 99}, {'interface': 'eth5', 'metric': 2, 'weight': 1}]}},
+                'routes/static': [{'destination': '0.0.0.0/0', 'enabled': True, 'type': 'unicast', 'table': 202,
+                                   'nexthops': [{'gateway': '10.0.1.1'}]}]}
+
+    def wanted(self, udapi=None):
+        udapi, warnings, cfg = udapi or self.udapi(), [], config(ports=self.PORTS, wan='eth4')
+        return wanif.wanted(udapi, cfg, net.IfMap(cfg.ports, udapi['interfaces']), warnings), warnings
+
+    def apply(self, wans, state=None):
+        state = {} if state is None else state
+        return wanif.apply(wans, state, lambda message: None), state
+
+    def files(self):
+        return sorted(os.listdir(self.dir))
+
+    def test_dhcp_and_fixed_wans(self):
+        wans, warnings = self.wanted()
+        self.assertEqual(wans, [{'dev': 'ens33', 'mode': 'dhcp', 'addrs': [], 'gateway': None, 'metric': 100},
+                                {'dev': 'ens38', 'mode': 'static', 'addrs': ['10.0.1.254/24'], 'gateway': '10.0.1.1',
+                                 'metric': 200}])  # the route metric follows the priority of UniFi
+        self.assertEqual(warnings, [])
+        head = '# Generated by tuxgate: do not edit\n[Match]\nName=%s\n\n[Network]\n'
+        self.assertEqual(wanif._render(wans[0]), head % 'ens33' + 'DHCP=ipv4\n\n[DHCPv4]\nRouteMetric=100\n')
+        self.assertEqual(wanif._render(wans[1]),
+                         head % 'ens38' + 'Address=10.0.1.254/24\n\n[Route]\nGateway=10.0.1.1\nMetric=200\n')
+
+    def test_what_is_not_handled_is_reported(self):
+        u = self.udapi()
+        u['interfaces'][0]['ipv4'] = {'dhcpOptions': [{'optionNumber': 60, 'value': 'vendor'}]}
+        u['interfaces'][1]['addresses'].append({'type': 'dynamic', 'origin': 'dhcp', 'version': 'v4', 'cidr': None})
+        wans, warnings = self.wanted(u)
+        self.assertEqual([w['dev'] for w in wans], ['ens33'])
+        self.assertEqual(warnings, ['eth4 : MAC override and DHCP options are not applied',
+                                    'eth5 : DHCP and a fixed address together, WAN settings not applied'])
+        u = self.udapi()
+        u['routes/static'] = []
+        u['interfaces'][0]['identification']['type'] = 'vlan'  # not a plain Ethernet WAN: left to the system
+        wans, warnings = self.wanted(u)
+        self.assertEqual([(w['dev'], w['gateway']) for w in wans], [('ens38', None)])
+        self.assertEqual(len(warnings), 1)
+
+    def test_the_files_are_written_and_networkd_reloaded(self):
+        wans, _ = self.wanted()
+        failed, state = self.apply(wans)
+        self.assertEqual(failed, [])
+        self.assertEqual(self.files(), ['50-tuxgate-wan-ens33.network', '50-tuxgate-wan-ens38.network'])
+        self.assertEqual(state['wanif'], [os.path.join(self.dir, f) for f in self.files()])
+        self.assertIn(['networkctl', 'reconfigure', 'ens33', 'ens38'], self.calls)
+        self.calls.clear()
+        self.assertEqual(self.apply(wans, state)[0], [])  # nothing changed: networkd is left alone
+        self.assertNotIn(['networkctl', 'reload'], self.calls)
+
+    def test_a_wan_managed_by_something_else_is_left_alone(self):
+        wans, _ = self.wanted()
+        with open(self.ifupdown, 'w') as f:
+            f.write('auto lo\n# ens38 is not here\nallow-hotplug ens33\niface ens33 inet dhcp\n')
+        failed, _ = self.apply(wans)
+        self.assertEqual(failed, ['ens33: managed by ifupdown, left as it is'])
+        self.assertEqual(self.files(), ['50-tuxgate-wan-ens38.network'])
+        os.unlink(self.ifupdown)
+        with open(os.path.join(self.dir, '10-mine.network'), 'w') as f:
+            f.write('[Match]\nName=en*\n\n[Network]\nDHCP=yes\n')
+        self.assertEqual(self.apply(wans)[0][0], 'ens33: managed by systemd-networkd (10-mine.network), left as it is')
+        with open(os.path.join(self.dir, '10-mine.network'), 'w') as f:
+            f.write('[Match]\nName=eth*\n')
+        self.assertEqual(self.apply(wans)[0], [])
+
+    def test_an_address_set_by_hand_is_not_taken_over(self):
+        wans, _ = self.wanted()
+        self.live = {'ens33': {'v4': ['192.0.2.5/24']}}
+        failed, state = self.apply(wans)
+        self.assertEqual(failed, ['ens33: managed by something else (it already has an address), left as it is'])
+        self.assertEqual(self.files(), ['50-tuxgate-wan-ens38.network'])
+        self.live = {'ens33': {'v4': ['192.0.2.5/24']}, 'ens38': {'v4': ['10.0.1.254/24']}}
+        self.assertEqual(self.apply(wans, state)[0], failed)  # ens38 carries the address of our own file: still ours
+
+    def test_networkd_is_started_when_needed(self):
+        wans, _ = self.wanted()
+        self.networkd = 3
+        failed, _ = self.apply(wans)
+        self.assertEqual(failed, [])
+        self.assertIn(['systemctl', 'enable', '--now', 'systemd-networkd'], self.calls)
+
+    def test_nothing_is_written_when_networkd_cannot_run(self):
+        wans, _ = self.wanted()
+        self.networkd, self.startable = 3, False
+        failed, state = self.apply(wans)
+        self.assertEqual(failed, ['systemd-networkd cannot be started, the WAN settings are not applied'])
+        self.assertEqual((self.files(), state['wanif']), ([], []))
+
+    def test_a_file_of_someone_else_that_wins_is_reported(self):
+        wans, _ = self.wanted()
+        self.winner = '/etc/systemd/network/05-other.network'
+        failed, _ = self.apply(wans)
+        self.assertEqual(len(failed), 2)
+        self.assertIn('another systemd-networkd file is used for it', failed[0])
+
+    def test_the_files_are_removed_with_the_wan_and_at_teardown(self):
+        wans, _ = self.wanted()
+        _, state = self.apply(wans)
+        self.assertEqual(self.apply(wans[:1], state)[0], [])
+        self.assertEqual(self.files(), ['50-tuxgate-wan-ens33.network'])
+        wanif.remove(state, lambda message: None)
+        self.assertEqual((self.files(), state['wanif']), ([], []))
+
 
 class Imports(unittest.TestCase):
     def test_each_module_can_be_imported_first(self):

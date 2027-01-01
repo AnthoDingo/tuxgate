@@ -100,7 +100,7 @@ def wanted(udapi, cfg, warnings):
             elif uid not in wans:
                 warnings.append('%s : adressage « %s » non géré' % (uid, a.get('type')))
         if is_wan:
-            if v4 or kind != 'ethernet':
+            if kind != 'ethernet':  # a plain Ethernet WAN is configured by wanif
                 warnings.append('%s : réglages WAN non appliqués, le WAN reste géré par le système' % uid)
             continue
         if kind in ('loopback', 'switch') or not enabled:

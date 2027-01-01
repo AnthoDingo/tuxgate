@@ -11,7 +11,7 @@ import tempfile
 import time
 import urllib.parse
 
-from . import dns, dnsfilter, firewall, geoip, ids, lan, net, pbr, pd, qos, vpn, wan
+from . import dns, dnsfilter, firewall, geoip, ids, lan, net, pbr, pd, qos, vpn, wan, wanif
 
 KNOWN = {'interfaces', 'services', 'system', 'unifi', 'version', 'versionFormat', 'versionDetail', 'firewall/nat',
          'firewall/sets', 'firewall/filter', 'firewall/settings', 'routes/static', 'services/radius-profiles',
@@ -53,8 +53,9 @@ class Plan:
         self.ifmap, self.links = net.wanted(udapi, cfg, self.warnings)
         self.routes = net.wanted_routes(udapi, cfg, self.ifmap, self.warnings) + vpn.routes(self.links)
         self.warnings += vpn.unmanaged(udapi)
+        self.wanif = wanif.wanted(udapi, cfg, self.ifmap, self.warnings)
         self.pd = pd.wanted(udapi, cfg, self.ifmap, self.warnings)
-        self.ids = ids.wanted(udapi, self.ifmap, self.links, self.warnings)
+        self.ids =ids.wanted(udapi, self.ifmap, self.links, self.warnings)
         self.lan = lan.wanted(udapi, self.ifmap, self.links, cfg.ports.values(), cfg.path_in_state(''), self.warnings)
         self.qos = qos.wanted(udapi, self.ifmap, self.warnings)
         live = net.live()
@@ -151,6 +152,11 @@ class Plan:
             else:
                 what = 'pont de %s' % (', '.join(x['members']) or '(aucun port)')
             out.append('  %-12s %s %s' % (x['name'], what, ' '.join(x['addrs'] + x.get('addrs6', []))))
+        if self.wanif:
+            out.append('WAN interfaces (systemd-networkd):')
+            out += ['  %-12s %s, route metric %d' % (
+                w['dev'], 'DHCP' if w['mode'] == 'dhcp' else '%s via %s' % (' '.join(w['addrs']), w['gateway'] or '-'),
+                w['metric']) for w in self.wanif]
         out.append('Routes :')
         out += ['  ' + ' '.join(r) for r in self.routes] or ['  (aucune)']
         if self.policy['tables']:
@@ -225,6 +231,7 @@ class Engine:
         net.run(['nft', '-f', '-'], stdin=plan.nft)
         try:
             failed = net.reconcile(plan.links, plan.routes, state, self.log, plan.policy, plan.sysctl)
+            failed += wanif.apply(plan.wanif, state, self.log)  # before pd: it looks for the WAN's networkd file
             failed += pd.apply(plan.pd, state, self.log)
             failed += ids.apply(plan.ids, self.f('suricata.env'), self.log, write)
             failed += lan.apply(plan.lan, self.cfg.state_dir, self.log, write)
@@ -307,6 +314,7 @@ class Engine:
         net.run(shlex.split(self.cfg.dnsmasq_reload), check=False)
         net.teardown(state, self.log)  # also removes the failover routes
         pd.remove(state, self.log)
+        wanif.remove(state, self.log)
         qos.apply({}, state, self.log)
         ids.apply(None, self.f('suricata.env'), self.log, write)
         lan.apply(None, self.cfg.state_dir, self.log, write)

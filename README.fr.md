@@ -133,9 +133,18 @@ Activer l'IPv6 active le routage IPv6 et met `accept_ra=2` sur le WAN, pour qu'i
 route ; `tuxgate restore` remet les valeurs précédentes. Si dnsmasq refuse les annonces, elles sont désactivées
 avec un avertissement et le reste de la configuration est appliqué.
 
+Interfaces WAN : en mode `apply`, tuxgate configure les WAN qu'UniFi règle en DHCP ou avec une adresse IPv4 fixe et
+sa passerelle, avec un fichier systemd-networkd par WAN (`/etc/systemd/network/50-tuxgate-wan-<interface>.network` ;
+systemd-networkd est activé au besoin). La métrique de sa route par défaut suit la priorité qu'UniFi donne au WAN. Un
+WAN n'est repris que si rien d'autre ne le gère : une entrée ifupdown (`/etc/network/interfaces`), netplan,
+NetworkManager, un fichier systemd-networkd à vous ou une adresse posée à la main laissent l'interface telle quelle,
+avec un avertissement qui nomme ce qui la gère, pour ne jamais couper la machine de l'interface par laquelle on
+l'administre. Pour confier un WAN à UniFi, retirez d'abord son entrée de cet autre gestionnaire. Le PPPoE, les WAN en
+VLAN, les options DHCP, le changement d'adresse MAC et l'IPv6 du WAN ne sont pas appliqués ; ces WAN restent au système.
+
 Bascule entre WAN : quand UniFi déclare plusieurs WAN, associez chacun dans `[ports]` (pour `eth6.832`, associez
-`eth6`) et laissez le système les configurer, chacun avec sa propre route par défaut (métriques différentes). En
-mode `apply`, tuxgate envoie des ping par chaque WAN et fait passer le trafic par le premier qui répond, dans
+`eth6`) ; chacun a besoin de sa propre route par défaut (métriques différentes), que tuxgate donne aux WAN qu'il
+configure. En mode `apply`, tuxgate envoie des ping par chaque WAN et fait passer le trafic par le premier qui répond, dans
 l'ordre de priorité d'UniFi, au moyen de deux routes (`0.0.0.0/1` et `128.0.0.0/1`) qui laissent intactes celles
 du système. Un lien est déclaré hors service après 3 sondes en échec et rétabli après 5 réussies ; ces seuils
 diffèrent de ceux d'UniFi. La Gateway Lite émulée n'a qu'un port WAN : un contrôleur ne lui envoie pas de second

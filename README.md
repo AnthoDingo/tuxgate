@@ -128,8 +128,17 @@ on enables IPv6 forwarding and sets `accept_ra=2` on the WAN, so that it keeps l
 `tuxgate restore` puts the previous values back. If dnsmasq rejects the advertisements they are disabled with a
 warning, and the rest of the configuration is applied.
 
-WAN failover: when UniFi lists several WANs, map each of them in `[ports]` (for `eth6.832`, map `eth6`) and let the
-system configure them, each with its own default route (different metrics). In `apply` mode tuxgate pings through
+WAN interfaces: in `apply` mode, tuxgate configures the WANs that UniFi sets up as DHCP or with a fixed IPv4 address
+and gateway, with one systemd-networkd file per WAN (`/etc/systemd/network/50-tuxgate-wan-<interface>.network`;
+systemd-networkd is enabled if needed). The metric of its default route follows the priority UniFi gives the WAN. A
+WAN is taken over only when nothing else manages it: an entry in ifupdown (`/etc/network/interfaces`), netplan,
+NetworkManager, a systemd-networkd file of your own, or an address set by hand keeps the interface as it is, with a
+warning that names what manages it, so that the machine is never cut off from the interface it is administered
+through. To hand a WAN over to UniFi, remove its entry from that other manager first. PPPoE, VLAN WANs, DHCP options,
+MAC overrides and IPv6 on the WAN are not applied; those WANs stay with the system.
+
+WAN failover: when UniFi lists several WANs, map each of them in `[ports]` (for `eth6.832`, map `eth6`); each one needs
+its own default route (different metrics), which tuxgate gives the WANs it configures. In `apply` mode tuxgate pings through
 every WAN and sends the traffic through the first healthy one, by UniFi priority, using two routes (`0.0.0.0/1`
 and `128.0.0.0/1`) that leave the system's routes untouched. A link goes down after 3 failed probes and comes back
 after 5 successful ones; these thresholds differ from UniFi's. The emulated Gateway Lite has a single WAN port, so

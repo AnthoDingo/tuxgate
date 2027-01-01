@@ -100,7 +100,7 @@ def wanted(udapi, cfg, warnings):
             elif uid not in wans:
                 warnings.append('%s : adressage « %s » non géré' % (uid, a.get('type')))
         if is_wan:
-            if kind != 'ethernet':  # a plain Ethernet WAN is configured by wanif
+            if kind not in ('ethernet', 'vlan'):  # Ethernet and VLAN WANs are configured by wanif
                 warnings.append('%s : réglages WAN non appliqués, le WAN reste géré par le système' % uid)
             continue
         if kind in ('loopback', 'switch') or not enabled:
@@ -338,6 +338,8 @@ def reconcile(links, routes, state, log, policy=None, sysctl=None):
             macs = bridge_macs(link, links, live()) if link['kind'] in ('bridge', 'switch') else []
             address = ['address', macs[0]] if macs else []
             if link['kind'] == 'vlan':
+                if link.get('wan'):  # the physical port carries nothing while it is down
+                    run(['ip', 'link', 'set', link['parent'], 'up'])
                 run(['ip', 'link', 'add', 'link', link['parent'], 'name', name, 'type', 'vlan', 'id', str(link['vid'])])
             elif link['kind'] == 'wireguard':
                 run(['ip', 'link', 'add', name, 'type', 'wireguard'])

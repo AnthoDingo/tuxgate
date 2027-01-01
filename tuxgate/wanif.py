@@ -7,7 +7,9 @@ that follows the priority UniFi gives it, so that every WAN has its own default 
 An interface is taken over only when nothing else manages it. An entry in ifupdown, netplan or NetworkManager, a
 systemd-networkd file of someone else, or an address set by hand leaves the interface as it is, with a warning that
 names what manages it: the machine may be administered through this very interface.
-PPPoE, VLAN WANs, DHCP options, MAC overrides and IPv6 are not handled.
+A WAN behind a VLAN is created by net.py (it is a link like any other VLAN) and configured here. The MAC override and
+the DHCP options 60 and 77 (plain text) are applied; any other option cannot be sent by systemd-networkd and is
+reported. PPPoE and IPv6 are not handled.
 """
 import fnmatch
 import glob
@@ -24,6 +26,9 @@ NETWORKD_DIRS = ('/etc/systemd/network', '/run/systemd/network', '/usr/lib/syste
 IFUPDOWN_FILES = ('/etc/network/interfaces', '/etc/network/interfaces.d/*')
 NETPLAN_FILES = ('/etc/netplan/*.yaml', '/run/netplan/*.yaml', '/lib/netplan/*.yaml')
 NAME = re.compile(r'[A-Za-z0-9_.:-]{1,15}')  # a Linux interface name: it ends up inside a file
+MAC = re.compile(r'[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}')
+OPTIONS = {60: 'vendor_class', 77: 'user_class'}  # the DHCP options systemd-networkd can send, as plain text
+TEXT = re.compile(r'[A-Za-z0-9 ._:/@+=-]{1,128}')  # printable and without a line break: it ends up inside a file
 
 
 def _metric(udapi, uid):
@@ -59,16 +64,27 @@ def wanted(udapi, cfg, ifmap, warnings):
     out = []
     for uid in sorted(wan.uids(udapi, cfg)):
         i = by_id.get(uid)
-        if not i or (i.get('identification') or {}).get('type') != 'ethernet' or not (i.get('status') or {}).get(
-                'enabled', True):
-            continue  # VLAN and PPPoE WANs: reported by net.wanted
+        kind = ((i or {}).get('identification') or {}).get('type')
+        if kind not in ('ethernet', 'vlan') or not (i.get('status') or {}).get('enabled', True):
+            continue  # PPPoE WANs: reported by net.wanted
         try:
             dev = ifmap(uid)
         except KeyError:
+            if kind == 'vlan':
+                warnings.append('%s : VLAN WAN whose parent port is not in [ports], WAN settings not applied' % uid)
             continue
         if not NAME.fullmatch(dev):
             warnings.append('%s : invalid interface name, WAN settings not applied' % uid[:20])
             continue
+        vlan = None
+        if kind == 'vlan':  # net.py creates the interface, this module configures it
+            try:
+                vlan = {'parent': ifmap(str(i['vlan']['interface']['id'])), 'vid': int(i['vlan']['id'])}
+            except (KeyError, TypeError, ValueError):
+                vlan = None
+            if not vlan or not 1 <= vlan['vid'] <= 4094 or not NAME.fullmatch(vlan['parent']):
+                warnings.append('%s : VLAN WAN without a usable VLAN id or parent port, WAN settings not applied' % uid)
+                continue
         v4 = [a for a in i.get('addresses') or [] if a.get('version') == 'v4']
         dynamic = [a for a in v4 if a.get('type') == 'dynamic']
         fixed = [a for a in v4 if a.get('type') == 'static' and a.get('cidr')]
@@ -76,21 +92,42 @@ def wanted(udapi, cfg, ifmap, warnings):
             if dynamic:
                 warnings.append('%s : DHCP and a fixed address together, WAN settings not applied' % uid)
             continue
-        if (i.get('identification') or {}).get('macOverride') or (i.get('ipv4') or {}).get('dhcpOptions'):
-            warnings.append('%s : MAC override and DHCP options are not applied' % uid)
+        extra = _extras(i, uid, bool(dynamic), warnings)
         metric = _metric(udapi, uid)
         if dynamic:
             if any(a.get('origin') != 'dhcp' for a in dynamic):
                 warnings.append('%s : addressing not handled, WAN settings not applied' % uid)
                 continue
-            out.append({'dev': dev, 'mode': 'dhcp', 'addrs': [], 'gateway': None, 'metric': metric})
-            continue
-        addrs = [ipaddress.ip_interface(a['cidr']) for a in fixed]
-        gateway = next(filter(None, (_gateway(udapi, a.network) for a in addrs)), None)
-        if not gateway:
-            warnings.append('%s : fixed WAN without a default route of UniFi in its network: no gateway' % uid)
-        out.append({'dev': dev, 'mode': 'static', 'addrs': [str(a) for a in addrs], 'gateway': gateway,
-                    'metric': metric})
+            out.append(dict({'dev': dev, 'mode': 'dhcp', 'addrs': [], 'gateway': None, 'metric': metric}, **extra))
+        else:
+            addrs = [ipaddress.ip_interface(a['cidr']) for a in fixed]
+            gateway = next(filter(None, (_gateway(udapi, a.network) for a in addrs)), None)
+            if not gateway:
+                warnings.append('%s : fixed WAN without a default route of UniFi in its network: no gateway' % uid)
+            out.append(dict({'dev': dev, 'mode': 'static', 'addrs': [str(a) for a in addrs], 'gateway': gateway,
+                             'metric': metric}, **extra))
+        if vlan:
+            out[-1]['vlan'] = vlan
+    return out
+
+
+def _extras(i, uid, dhcp, warnings):
+    """MAC override and the DHCP options systemd-networkd can send. Everything else is reported, never guessed."""
+    out = {}
+    mac = (i.get('identification') or {}).get('macOverride')
+    if mac:
+        if isinstance(mac, str) and MAC.fullmatch(mac) and not int(mac[:2], 16) & 1:
+            out['mac'] = mac.lower()
+        else:
+            warnings.append('%s : MAC override is not a valid unicast address, not applied' % uid)
+    for o in (i.get('ipv4') or {}).get('dhcpOptions') or []:
+        number, value = o.get('optionNumber'), o.get('value')
+        key = OPTIONS.get(number) if dhcp else None
+        if key and isinstance(value, str) and TEXT.fullmatch(value):
+            out[key] = value
+        else:
+            warnings.append('%s : DHCP option %s is not applied (%s)' % (uid, number, 'systemd-networkd cannot send it'
+                            if number not in OPTIONS else 'not a DHCP WAN or not a plain text value'))
     return out
 
 
@@ -107,9 +144,17 @@ def _path(dev):
 
 
 def _render(w):
-    head = '# Generated by tuxgate: do not edit\n[Match]\nName=%s\n\n[Network]\n' % w['dev']
+    head = '# Generated by tuxgate: do not edit\n[Match]\nName=%s\n' % w['dev']
+    if w.get('mac'):
+        head += '\n[Link]\nMACAddress=%s\n' % w['mac']
+    head += '\n[Network]\n'
     if w['mode'] == 'dhcp':
-        return head + 'DHCP=ipv4\n\n[DHCPv4]\nRouteMetric=%d\n' % w['metric']
+        text = head + 'DHCP=ipv4\n\n[DHCPv4]\nRouteMetric=%d\n' % w['metric']
+        if w.get('vendor_class'):
+            text += 'VendorClassIdentifier=%s\n' % w['vendor_class']
+        if w.get('user_class'):
+            text += 'UserClass=%s\n' % w['user_class']
+        return text
     text = head + ''.join('Address=%s\n' % a for a in w['addrs'])
     if w['gateway']:
         text += '\n[Route]\nGateway=%s\nMetric=%d\n' % (w['gateway'], w['metric'])

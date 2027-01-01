@@ -96,6 +96,10 @@ class Plan:
                 and cfg.guest_authorized == 'none':
             self.warnings.append('portail invité non géré : les invités n\'ont pas accès à Internet '
                                  '([guest] authorized = all pour les autoriser tous)')
+        # a VLAN WAN is created like any VLAN; wanif configures it. Added last: nothing else treats it as a network
+        self.links = self.links + [{'name': w['dev'], 'kind': 'vlan', 'parent': w['vlan']['parent'],
+                                    'vid': w['vlan']['vid'], 'addrs': [], 'addrs6': [], 'wan': True}
+                                   for w in self.wanif if w.get('vlan')]
         self.warnings = list(dict.fromkeys(self.warnings))
 
     def validate(self, state_dir):

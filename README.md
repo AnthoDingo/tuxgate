@@ -144,8 +144,12 @@ systemd-networkd is enabled if needed). The metric of its default route follows 
 WAN is taken over only when nothing else manages it: an entry in ifupdown (`/etc/network/interfaces`), netplan,
 NetworkManager, a systemd-networkd file of your own, or an address set by hand keeps the interface as it is, with a
 warning that names what manages it, so that the machine is never cut off from the interface it is administered
-through. To hand a WAN over to UniFi, remove its entry from that other manager first. PPPoE, VLAN WANs, DHCP options,
-MAC overrides and IPv6 on the WAN are not applied; those WANs stay with the system. A WAN that UniFi sets up as DHCP
+through. To hand a WAN over to UniFi, remove its entry from that other manager first. A WAN behind a VLAN
+(for example `eth6.832`) is created by tuxgate, with the VLAN id and the parent port UniFi gives; map the parent port in
+`[ports]`. The MAC override and the DHCP options 60 (vendor class) and 77 (user class), when they are plain text, are
+sent too. Any other option, such as the option 90 (authentication, in bytes) that some providers require, cannot be
+sent by systemd-networkd: it is reported and not applied. PPPoE and IPv6 on the WAN are not applied; those WANs stay
+with the system. A WAN that UniFi sets up as DHCP
 and that has no IPv4 address (unplugged cable, silent DHCP server, or another manager that gave none) is reported by
 `tuxgate plan` and in the status after applying, without rejecting the configuration.
 

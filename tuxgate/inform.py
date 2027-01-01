@@ -1,4 +1,4 @@
-"""Runs the vendored emulator, adding what only tuxgate measures: the Internet traffic of each client.
+"""Runs the vendored emulator, adding what only tuxgate knows: the clients' traffic and the real port layout.
 
 Started by tuxgate-inform.service from the emulator's directory; the vendored files are not modified.
 """
@@ -8,7 +8,7 @@ import time
 import unifi_protocol
 from collectors.linux import LinuxCollector
 
-from . import presence, traffic
+from . import ports, presence, traffic
 
 
 def main():
@@ -26,12 +26,15 @@ def main():
     create, since = unifi_protocol.create_inform, int(time.time())
 
     def create_with_traffic(config, dc):
-        data = create(config, dc)
+        payload = json.loads(create(config, dc))
+        if 'port_table' in payload:
+            configured = json.loads(config.get('gateway', 'ports', fallback='[]'))
+            ports.correct(payload, config.get('gateway', 'device', fallback=''),
+                          {p['ifname']: p.get('realif') for p in configured})
         counters = dc.data.get('client_traffic')
-        if not counters:
-            return data
-        return json.dumps(traffic.enrich(json.loads(data), counters, since, int(time.time()),
-                                         dc.data.get('client_networks', [])))
+        if counters:
+            traffic.enrich(payload, counters, since, int(time.time()), dc.data.get('client_networks', []))
+        return json.dumps(payload)
 
     unifi_protocol.create_inform = create_with_traffic  # before unifi_gateway imports it by name
     import unifi_gateway

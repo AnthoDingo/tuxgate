@@ -13,7 +13,7 @@ import unittest
 from ipaddress import ip_network
 from unittest import mock
 
-from tuxgate import cli, engine, firewall, geoip, ids, lan, net, pd, presence, qos, switch, traffic, wan
+from tuxgate import cli, engine, firewall, geoip, ids, lan, net, pd, ports, presence, qos, switch, traffic, wan
 from tuxgate import config as tg_config
 
 FIXTURE = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-10.6.111.json')
@@ -551,6 +551,26 @@ class ClientTraffic(Base):
         with mock.patch.object(net, 'run', return_value=types.SimpleNamespace(returncode=1)):
             traffic.collect(data)
         self.assertNotIn('client_traffic', data)
+
+
+class PortTable(unittest.TestCase):
+    def table(self):
+        return [{'ifname': name, 'port_idx': i + 1, 'up': True} for i, name in enumerate(('eth0', 'eth4', 'eth6'))]
+
+    def test_the_gateway_fiber_numbers_its_ports_like_the_hardware(self):
+        table = self.table()
+        with mock.patch.object(ports, '_unplugged', lambda interface: interface == 'ens38'):
+            payload = {'port_table': table}
+            ports.correct(payload, 'UXGA6AA', {'eth0': 'switch0', 'eth4': 'ens33', 'eth6': 'ens38'})
+        self.assertEqual(payload['usg_caps'], 1 << 21)
+        self.assertEqual([(p['ifname'], p['port_idx']) for p in table], [('eth%d' % i, i + 1) for i in range(7)])
+        self.assertEqual([p['ifname'] for p in table if p['up']], ['eth0', 'eth4'])
+
+    def test_the_gateway_lite_keeps_its_table(self):
+        table = self.table()
+        payload = {'port_table': table}
+        ports.correct(payload, 'UXG', {})
+        self.assertEqual(payload, {'port_table': self.table()})
 
 
 class ClientPresence(unittest.TestCase):

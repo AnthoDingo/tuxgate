@@ -9,7 +9,8 @@ systemd-networkd file of someone else, or an address set by hand leaves the inte
 names what manages it: the machine may be administered through this very interface.
 A WAN behind a VLAN is created by net.py (it is a link like any other VLAN) and configured here. The MAC override and
 the DHCP options 60 and 77 (plain text) are applied; any other option cannot be sent by systemd-networkd and is
-reported. PPPoE and IPv6 are not handled.
+reported. A WAN whose IPv6 address comes from DHCPv6 gets the client and the router advertisements of networkd.
+PPPoE and the other IPv6 modes of a WAN are not handled.
 """
 import fnmatch
 import glob
@@ -93,6 +94,9 @@ def wanted(udapi, cfg, ifmap, warnings):
                 warnings.append('%s : DHCP and a fixed address together, WAN settings not applied' % uid)
             continue
         extra = _extras(i, uid, bool(dynamic), warnings)
+        if any(a.get('version') == 'v6' and a.get('type') == 'dynamic' and a.get('origin') == 'dhcp'
+               for a in i.get('addresses') or []):
+            extra['dhcp6'] = True  # the address comes from DHCPv6, and networkd must accept the router advertisements
         metric = _metric(udapi, uid)
         if dynamic:
             if any(a.get('origin') != 'dhcp' for a in dynamic):
@@ -133,10 +137,13 @@ def _extras(i, uid, dhcp, warnings):
 
 def no_address(wans, live):
     """Messages for the WANs that UniFi sets up as DHCP and that have no IPv4 address: whatever configures them
-    gives none (unplugged cable, silent DHCP server, or nothing configures the interface)."""
-    return ['%s: set up as DHCP in UniFi but it has no IPv4 address: check the cable, the DHCP server and what '
-            'configures this interface' % w['dev'] for w in wans if w['mode'] == 'dhcp'
-            and not (live.get(w['dev']) or {}).get('v4')]
+    gives none (unplugged cable, silent DHCP server, or nothing configures the interface). Same for DHCPv6."""
+    out = ['%s: set up as DHCP in UniFi but it has no IPv4 address: check the cable, the DHCP server and what '
+           'configures this interface' % w['dev'] for w in wans if w['mode'] == 'dhcp'
+           and not (live.get(w['dev']) or {}).get('v4')]
+    return out + ['%s: set up as DHCPv6 in UniFi but it has no global IPv6 address: check that a DHCPv6 server '
+                  'answers on this network' % w['dev'] for w in wans if w.get('dhcp6')
+                  and not (live.get(w['dev']) or {}).get('v6')]
 
 
 def _path(dev):
@@ -148,16 +155,22 @@ def _render(w):
     if w.get('mac'):
         head += '\n[Link]\nMACAddress=%s\n' % w['mac']
     head += '\n[Network]\n'
+    if w.get('dhcp6'):  # explicit: networkd leaves the advertisements alone when this machine forwards IPv6
+        head += 'DHCP=%s\nIPv6AcceptRA=yes\n' % ('yes' if w['mode'] == 'dhcp' else 'ipv6')
+    elif w['mode'] == 'dhcp':
+        head += 'DHCP=ipv4\n'
     if w['mode'] == 'dhcp':
-        text = head + 'DHCP=ipv4\n\n[DHCPv4]\nRouteMetric=%d\n' % w['metric']
+        text = head + '\n[DHCPv4]\nRouteMetric=%d\n' % w['metric']
         if w.get('vendor_class'):
             text += 'VendorClassIdentifier=%s\n' % w['vendor_class']
         if w.get('user_class'):
             text += 'UserClass=%s\n' % w['user_class']
-        return text
-    text = head + ''.join('Address=%s\n' % a for a in w['addrs'])
-    if w['gateway']:
-        text += '\n[Route]\nGateway=%s\nMetric=%d\n' % (w['gateway'], w['metric'])
+    else:
+        text = head + ''.join('Address=%s\n' % a for a in w['addrs'])
+        if w['gateway']:
+            text += '\n[Route]\nGateway=%s\nMetric=%d\n' % (w['gateway'], w['metric'])
+    if w.get('dhcp6'):  # UniFi asked for DHCPv6: ask the server even when the advertisements do not say to
+        text += '\n[IPv6AcceptRA]\nDHCPv6Client=always\n'
     return text
 
 

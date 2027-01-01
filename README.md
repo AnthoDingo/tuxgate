@@ -148,8 +148,9 @@ through. To hand a WAN over to UniFi, remove its entry from that other manager f
 (for example `eth6.832`) is created by tuxgate, with the VLAN id and the parent port UniFi gives; map the parent port in
 `[ports]`. The MAC override and the DHCP options 60 (vendor class) and 77 (user class), when they are plain text, are
 sent too. Any other option, such as the option 90 (authentication, in bytes) that some providers require, cannot be
-sent by systemd-networkd: it is reported and not applied. PPPoE and IPv6 on the WAN are not applied; those WANs stay
-with the system. A WAN that UniFi sets up as DHCP
+sent by systemd-networkd: it is reported and not applied. When UniFi sets the IPv6 of a WAN as DHCPv6, tuxgate also starts the DHCPv6 client of systemd-networkd on it and
+accepts the router advertisements, even though this machine forwards IPv6. PPPoE and the other IPv6 modes of a WAN
+(fixed address, prefix size) are not applied; those WANs stay with the system. A WAN that UniFi sets up as DHCP
 and that has no IPv4 address (unplugged cable, silent DHCP server, or another manager that gave none) is reported by
 `tuxgate plan` and in the status after applying, without rejecting the configuration.
 

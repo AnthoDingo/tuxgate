@@ -17,6 +17,7 @@ from . import net
 
 NETWORKD_DIR = '/etc/systemd/network'
 PREFIX = '50-tuxgate-'  # every file we write starts with this; nothing else is ever touched
+MODE = 0o644
 SIZES = range(48, 64)  # sizes networkd accepts as a hint, and that leave room for a /64
 
 
@@ -83,16 +84,25 @@ def _network_file(dev):
 
 
 def _write(path, text):
+    """Write a systemd-networkd file. It holds network settings, no secret, and networkd reads it as its own user:
+    the mode does not follow the umask of the service (0077), or networkd stops managing the interface."""
     try:
         with open(path) as f:
             if f.read() == text:
-                return False
+                if os.stat(path).st_mode & 0o777 == MODE:
+                    return False
+                os.chmod(path, MODE)  # written by an earlier version with the umask of the service
+                return True
     except FileNotFoundError:
         pass
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    folder = os.path.dirname(path)
+    if not os.path.isdir(folder):  # a drop-in directory: networkd must be able to enter it too
+        os.makedirs(folder)
+        os.chmod(folder, 0o755)
     tmp = path + '.tmp'
     with open(tmp, 'w') as f:
         f.write(text)
+    os.chmod(tmp, MODE)
     os.replace(tmp, path)
     return True
 

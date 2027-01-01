@@ -155,7 +155,9 @@ l'administre. Pour confier un WAN à UniFi, retirez d'abord son entrée de cet a
 le port parent dans `[ports]`. Le changement d'adresse MAC et les options DHCP 60 (classe de fournisseur) et 77 (classe
 d'utilisateur), quand ce sont des textes simples, sont envoyés aussi. Toute autre option, comme l'option 90
 (authentification, en octets) qu'exigent certains fournisseurs, ne peut pas être envoyée par systemd-networkd : elle
-est signalée et non appliquée. Le PPPoE et l'IPv6 du WAN ne sont pas appliqués ; ces WAN restent au système.
+est signalée et non appliquée. Quand UniFi règle l'IPv6 d'un WAN en DHCPv6, tuxgate démarre aussi le client DHCPv6 de systemd-networkd sur ce WAN et
+accepte les annonces de routeur, même si cette machine route l'IPv6. Le PPPoE et les autres modes IPv6 d'un WAN
+(adresse fixe, taille de préfixe) ne sont pas appliqués ; ces WAN restent au système.
 Un WAN qu'UniFi règle en DHCP et qui n'a pas d'adresse IPv4 (câble débranché, serveur DHCP muet, ou autre gestionnaire
 qui n'en a pas donné) est signalé par `tuxgate plan` et dans le statut après application, sans refuser la configuration.
 

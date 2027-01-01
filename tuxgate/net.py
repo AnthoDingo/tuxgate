@@ -93,7 +93,8 @@ def wanted(udapi, cfg, warnings):
                 ip6 = ipaddress.ip_interface(a['cidr']) if a.get('type') == 'static' and a.get('cidr') else None
                 if ip6 is not None and not is_wan and ip6.version == 6 and not ip6.ip.is_link_local:
                     v6.append(str(ip6))  # the prefix is advertised; addresses added by anything else are never removed
-                else:
+                elif not (uid in wans and kind in ('ethernet', 'vlan') and a.get('version') == 'v6'
+                          and a.get('type') == 'dynamic' and a.get('origin') == 'dhcp'):  # DHCPv6: wanif handles it
                     warnings.append('%s : adresse IPv6 non gérée' % uid)
             elif a.get('type') == 'static':
                 v4.append(str(ipaddress.ip_interface(a['cidr'])))

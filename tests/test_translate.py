@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import types
 import unittest
@@ -199,6 +200,12 @@ class Ids(Base):
         for text in ('only reports', 'Tor address', 'reputation address', 'unknown interface br99'):
             self.assertTrue(any(text in w for w in plan.warnings), text)
         self.assertTrue(plan.ids.startswith('--pcap=br0 --set '))
+
+    def test_blocking_mode_of_network_11(self):
+        plan = self.ids(mode='pcap-l3-blocking-high', signatures=['emerging-dos', 'tor'],
+                        interfaces=[{'id': 'br0'}])
+        self.assertTrue(plan.ids.startswith('--pcap=br0 '))
+        self.assertTrue(any('only reports' in w for w in plan.warnings))
 
     def test_service_follows_the_settings(self):
         tmp = tempfile.TemporaryDirectory()
@@ -562,7 +569,7 @@ class PortTable(unittest.TestCase):
         with mock.patch.object(ports, '_unplugged', lambda interface: interface == 'ens38'):
             payload = {'port_table': table}
             ports.correct(payload, 'UXGA6AA', {'eth0': 'switch0', 'eth4': 'ens33', 'eth5': 'ens38'})
-        self.assertEqual(payload['usg_caps'], 1 << 21)
+        self.assertEqual((payload['usg_caps'], payload['usg2_caps']), (1 << 21, 1 << 17))
         self.assertEqual([(p['ifname'], p['port_idx']) for p in table], [('eth%d' % i, i + 1) for i in range(7)])
         self.assertEqual([p['ifname'] for p in table if p['up']], ['eth0', 'eth4'])
 
@@ -1159,12 +1166,14 @@ class Ipv6(Base):
                 self.assertTrue(any('aucune annonce de routeur' in w for w in plan.warnings))
 
     def test_sysctl_only_when_needed(self):
-        self.assertEqual(self.plan().sysctl, {'net/ipv6/conf/all/forwarding': '1', 'net/ipv6/conf/wan0/accept_ra': '2'})
+        arp = {'net/ipv4/conf/all/arp_ignore': '1', 'net/ipv4/conf/all/arp_announce': '2'}
+        self.assertEqual(self.plan().sysctl,
+                         dict(arp, **{'net/ipv6/conf/all/forwarding': '1', 'net/ipv6/conf/wan0/accept_ra': '2'}))
         self.setUp()  # annonces seules, sans adresse : le routage est quand même nécessaire
         next(i for i in self.u['interfaces'] if i['identification']['id'] == 'br20')['addresses'].pop()
-        self.assertEqual(len(self.plan().sysctl), 2)
+        self.assertEqual(len(self.plan().sysctl), 4)
         self.u['services']['dhcpServers'].pop()  # plus aucun IPv6
-        self.assertEqual(self.plan().sysctl, {})
+        self.assertEqual(self.plan().sysctl, arp)
 
     def test_existing_prefix_is_kept_next_to_the_static_one(self):
         live = {'wan0': {'v4': [], 'v6': [], 'all4': [], 'all6': []},
@@ -1811,6 +1820,18 @@ class WanFailover(Base):
         with mock.patch.object(net, 'run', fake_run):
             net.reconcile([], [], {}, lambda m: None)
         self.assertFalse([c for c in calls if c[:4] == ['ip', '-4', 'route', 'del']])
+
+class Imports(unittest.TestCase):
+    def test_each_module_can_be_imported_first(self):
+        root = os.path.dirname(os.path.dirname(__file__))
+        names = sorted(f[:-3] for f in os.listdir(os.path.join(root, 'tuxgate')) if f.endswith('.py') and f[0] != '_')
+        for name in names:
+            if name in ('inform', 'vendor'):  # needs the emulator on the path
+                continue
+            res = subprocess.run([sys.executable, '-B', '-c', 'import tuxgate.' + name], cwd=root, capture_output=True,
+                                 text=True)
+            self.assertEqual(res.returncode, 0, '%s: %s' % (name, res.stderr[-300:]))
+
 
 if __name__ == '__main__':
     unittest.main()

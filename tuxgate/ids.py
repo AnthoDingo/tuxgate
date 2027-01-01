@@ -20,7 +20,9 @@ def wanted(udapi, ifmap, links, warnings):
     conf = (udapi.get('services') or {}).get('idsIps') or {}
     if not conf.get('enabled'):
         return None
-    if any(s.get('action') != 'alert' for s in conf.get('signatures') or []):
+    # UniFi Network 11 names the categories and puts the blocking in "mode"; older forms give an action per signature
+    if 'blocking' in str(conf.get('mode')) or any(isinstance(s, dict) and s.get('action') != 'alert'
+                                                  for s in conf.get('signatures') or []):
         warnings.append('IDS/IPS: blocking is not handled, Suricata only reports')
     for key, what in (('tor', 'Tor'), ('alien', 'IP reputation')):
         if conf.get(key):
@@ -29,6 +31,8 @@ def wanted(udapi, ifmap, links, warnings):
         warnings.append('IDS/IPS: suppressed signatures are not handled, they are still reported')
     devs = []
     for uid in conf.get('interfaces') or []:
+        if isinstance(uid, dict):  # UniFi Network 11: {"id": "br0"}
+            uid = uid.get('id')
         try:
             devs.append(ifmap(str(uid)))
         except KeyError:

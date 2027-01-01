@@ -7,6 +7,7 @@ import os
 
 SYS_NET = '/sys/class/net'
 WAN_REASSIGNMENT = 1 << 21  # usg_caps bit: without it the Internet page offers no port for a WAN
+ANY_PORT_REMAP = 1 << 17  # usg2_caps bit: without it saving a WAN on another port is refused
 FIBER_MEDIA = ('2.5GE',) * 4 + ('10GE', 'SFP+', 'SFP+')  # eth0 .. eth6 of a UXG-Fiber, indexed 1 .. 7
 
 
@@ -28,6 +29,7 @@ def correct(payload, device, interfaces):
     if device != 'UXGA6AA':  # the Gateway Lite has two ports, already numbered like the hardware
         return
     payload['usg_caps'] = payload.get('usg_caps', 0) | WAN_REASSIGNMENT
+    payload['usg2_caps'] = payload.get('usg2_caps', 0) | ANY_PORT_REMAP
     configured = {port['ifname']: port for port in table}
     ports = []
     for index, media in enumerate(FIBER_MEDIA):

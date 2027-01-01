@@ -6,8 +6,6 @@ Applications are not identified: that takes Ubiquiti's DPI engine.
 import ipaddress
 import json
 
-from . import net
-
 TABLE = 'tuxgate'
 UNKNOWN_APP, UNKNOWN_CATEGORY = 65535, 255  # UniFi's "unknown" application: nothing is identified
 
@@ -25,6 +23,7 @@ def rules(wans):
 
 def _counters(way):
     """-> {address: (bytes, packets)} of one set, or None when it does not exist (simulation mode)."""
+    from . import net  # not at the top: firewall imports this module, and net leads back to firewall
     res = net.run(['nft', '-j', 'list', 'set', 'inet', TABLE, 'acct_' + way], check=False)
     if res.returncode:
         return None
@@ -38,6 +37,7 @@ def _counters(way):
 
 def _networks(addresses):
     """-> [{'name', 'mac', 'address'}] of the local networks holding at least one of these addresses."""
+    from . import net  # not at the top: firewall imports this module, and net leads back to firewall
     res = net.run(['ip', '-j', '-4', 'addr', 'show'], check=False)
     if res.returncode:
         return []

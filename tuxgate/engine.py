@@ -122,12 +122,15 @@ class Plan:
 
     @property
     def sysctl(self):
-        """Kernel settings: IPv6 forwarding as soon as a local network needs it (address or advertisements).
+        """Kernel settings. ARP: a card only answers for its own addresses, as a router does; by default Linux also
+        answers for the other cards', and two of them on one segment then take each other's address away.
+        IPv6 forwarding as soon as a local network needs it (address or advertisements).
         accept_ra=2 on the WAN: without it, enabling forwarding would make the kernel ignore the router
         advertisements the WAN receives."""
+        out = {'net/ipv4/conf/all/arp_ignore': '1', 'net/ipv4/conf/all/arp_announce': '2'}
         if not (any(x.get('addrs6') for x in self.links) or 'enable-ra' in (self.dnsmasq or '')):
-            return {}
-        out = {'net/ipv6/conf/all/forwarding': '1'}
+            return out
+        out['net/ipv6/conf/all/forwarding'] = '1'
         for dev in self.wan_devs:
             out['net/ipv6/conf/%s/accept_ra' % dev] = '2'
         return out

@@ -14,9 +14,11 @@ import glob
 import ipaddress
 import os
 import re
+import time
 
 from . import net, pd, wan
 
+WAIT = 8  # seconds to wait for a DHCP answer after the files were written
 METRIC_STEP = 100  # route metric = UniFi priority (1 = best) x this
 NETWORKD_DIRS = ('/etc/systemd/network', '/run/systemd/network', '/usr/lib/systemd/network')
 IFUPDOWN_FILES = ('/etc/network/interfaces', '/etc/network/interfaces.d/*')
@@ -90,6 +92,14 @@ def wanted(udapi, cfg, ifmap, warnings):
         out.append({'dev': dev, 'mode': 'static', 'addrs': [str(a) for a in addrs], 'gateway': gateway,
                     'metric': metric})
     return out
+
+
+def no_address(wans, live):
+    """Messages for the WANs that UniFi sets up as DHCP and that have no IPv4 address: whatever configures them
+    gives none (unplugged cable, silent DHCP server, or nothing configures the interface)."""
+    return ['%s: set up as DHCP in UniFi but it has no IPv4 address: check the cable, the DHCP server and what '
+            'configures this interface' % w['dev'] for w in wans if w['mode'] == 'dhcp'
+            and not (live.get(w['dev']) or {}).get('v4')]
 
 
 def _path(dev):
@@ -180,7 +190,12 @@ def apply(wans, state, log):
         path = _path(w['dev'])
         if path in files and pd._network_file(w['dev']) != os.path.basename(path):
             failed.append('%s: another systemd-networkd file is used for it, the WAN is not configured' % w['dev'])
-    return failed
+    deadline = time.monotonic() + (WAIT if changed else 0)  # a lease takes a few seconds to arrive
+    while True:
+        missing = no_address(wans, net.live())
+        if not missing or time.monotonic() >= deadline:
+            return failed + missing
+        time.sleep(0.5)
 
 
 def remove(state, log):

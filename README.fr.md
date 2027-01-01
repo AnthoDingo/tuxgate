@@ -152,6 +152,8 @@ NetworkManager, un fichier systemd-networkd à vous ou une adresse posée à la 
 avec un avertissement qui nomme ce qui la gère, pour ne jamais couper la machine de l'interface par laquelle on
 l'administre. Pour confier un WAN à UniFi, retirez d'abord son entrée de cet autre gestionnaire. Le PPPoE, les WAN en
 VLAN, les options DHCP, le changement d'adresse MAC et l'IPv6 du WAN ne sont pas appliqués ; ces WAN restent au système.
+Un WAN qu'UniFi règle en DHCP et qui n'a pas d'adresse IPv4 (câble débranché, serveur DHCP muet, ou autre gestionnaire
+qui n'en a pas donné) est signalé par `tuxgate plan` et dans le statut après application, sans refuser la configuration.
 
 Bascule entre WAN : quand UniFi déclare plusieurs WAN, associez chacun dans `[ports]` (pour `eth6.832`, associez
 `eth6`) ; chacun a besoin de sa propre route par défaut (métriques différentes), que tuxgate donne aux WAN qu'il

@@ -1632,6 +1632,19 @@ class RecentController(unittest.TestCase):
             old = set(json.load(f)['udapi'])
         self.assertEqual(old - set(self.d['udapi']), set())
 
+    def test_a_dhcp_wan_without_an_address_is_reported_in_simulation(self):
+        self.d['udapi']['services']['geoipFiltering']['enabled'] = False
+        for i in self.d['udapi']['interfaces']:
+            if i['identification']['id'] == 'eth5':
+                i['addresses'] = [{'type': 'dynamic', 'origin': 'dhcp', 'version': 'v4', 'cidr': None}]
+        live = {'wan0': {'v4': ['203.0.113.2/24'], 'v6': []}, 'wan1': {'v4': [], 'v6': []}}
+        message = 'wan1: set up as DHCP in UniFi but it has no IPv4 address'
+        for mode, reported in (('dry-run', True), ('apply', False)):  # applying reports it after the lease delay
+            with mock.patch.object(net, 'live', return_value=live):
+                plan = engine.Plan(json.dumps(self.d), config(ports=self.PORTS, wan='eth6', mode=mode,
+                                                              geoip_database='/nonexistent/geoip.csv'))
+            self.assertEqual(any(w.startswith(message) for w in plan.warnings), reported, mode)
+
     def test_the_fixed_wan_is_configured_by_tuxgate(self):
         plan = self.plan()
         self.assertEqual(plan.wanif, [{'dev': 'wan1', 'mode': 'static', 'addrs': ['10.0.1.254/24'],
@@ -1924,7 +1937,9 @@ class WanInterfaces(unittest.TestCase):
         self.ifupdown = os.path.join(self.tmp.name, 'interfaces')
         self.calls, self.live, self.winner = [], {}, None
         self.networkd, self.startable = 0, True  # exit code of "systemctl is-active systemd-networkd"
+        self.lease = True  # the DHCP server answers once networkd reconfigures an interface
         for p in (mock.patch.object(pd, 'NETWORKD_DIR', self.dir), mock.patch.object(wanif, 'NETWORKD_DIRS', (self.dir,)),
+                  mock.patch.object(wanif, 'WAIT', 0),
                   mock.patch.object(wanif, 'IFUPDOWN_FILES', (self.ifupdown,)),
                   mock.patch.object(wanif, 'NETPLAN_FILES', ()),
                   mock.patch.object(net, 'live', side_effect=lambda: self.live),
@@ -1939,6 +1954,9 @@ class WanInterfaces(unittest.TestCase):
             code = self.networkd if cmd[-1] == 'systemd-networkd' else 3  # NetworkManager is not running
         elif cmd[:2] == ['systemctl', 'enable'] and self.startable:
             self.networkd = 0
+        elif cmd[:2] == ['networkctl', 'reconfigure'] and self.lease:
+            for dev in cmd[2:]:
+                self.live[dev] = {'v4': ['192.0.2.9/24']}
         elif cmd[:2] == ['networkctl', 'status']:
             ours = os.path.join(self.dir, '50-tuxgate-wan-%s.network' % cmd[-1])
             out = json.dumps({'NetworkFile': self.winner or (ours if os.path.exists(ours) else '')})
@@ -2008,7 +2026,8 @@ class WanInterfaces(unittest.TestCase):
         with open(self.ifupdown, 'w') as f:
             f.write('auto lo\n# ens38 is not here\nallow-hotplug ens33\niface ens33 inet dhcp\n')
         failed, _ = self.apply(wans)
-        self.assertEqual(failed, ['ens33: managed by ifupdown, left as it is'])
+        self.assertEqual(failed[0], 'ens33: managed by ifupdown, left as it is')
+        self.assertEqual(len(failed), 2)  # and it has no address: ifupdown gave none
         self.assertEqual(self.files(), ['50-tuxgate-wan-ens38.network'])
         os.unlink(self.ifupdown)
         with open(os.path.join(self.dir, '10-mine.network'), 'w') as f:
@@ -2038,8 +2057,29 @@ class WanInterfaces(unittest.TestCase):
         wans, _ = self.wanted()
         self.networkd, self.startable = 3, False
         failed, state = self.apply(wans)
-        self.assertEqual(failed, ['systemd-networkd cannot be started, the WAN settings are not applied'])
+        self.assertEqual(failed[0], 'systemd-networkd cannot be started, the WAN settings are not applied')
+        self.assertEqual(len(failed), 2)  # and the DHCP WAN has no address
         self.assertEqual((self.files(), state['wanif']), ([], []))
+
+    def test_a_dhcp_wan_without_an_address_is_reported(self):
+        wans, _ = self.wanted()
+        self.lease = False  # nobody answers
+        failed, _ = self.apply(wans)
+        self.assertEqual(failed, ['ens33: set up as DHCP in UniFi but it has no IPv4 address: check the cable, the '
+                                  'DHCP server and what configures this interface'])  # the fixed WAN has its address
+        self.assertEqual(wanif.no_address(wans, {'ens33': {'v4': ['192.0.2.5/24']}}), [])
+
+    def test_the_lease_is_waited_for(self):
+        wans, _ = self.wanted()
+        self.lease = False
+        polls = []
+
+        def late_lease(seconds):
+            polls.append(seconds)
+            self.live['ens33'] = {'v4': ['192.0.2.9/24']}
+        with mock.patch.object(wanif, 'WAIT', 5), mock.patch.object(wanif.time, 'sleep', side_effect=late_lease):
+            failed, _ = self.apply(wans)
+        self.assertEqual((failed, polls), ([], [0.5]))
 
     def test_a_file_of_someone_else_that_wins_is_reported(self):
         wans, _ = self.wanted()

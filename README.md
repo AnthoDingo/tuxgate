@@ -145,7 +145,9 @@ WAN is taken over only when nothing else manages it: an entry in ifupdown (`/etc
 NetworkManager, a systemd-networkd file of your own, or an address set by hand keeps the interface as it is, with a
 warning that names what manages it, so that the machine is never cut off from the interface it is administered
 through. To hand a WAN over to UniFi, remove its entry from that other manager first. PPPoE, VLAN WANs, DHCP options,
-MAC overrides and IPv6 on the WAN are not applied; those WANs stay with the system.
+MAC overrides and IPv6 on the WAN are not applied; those WANs stay with the system. A WAN that UniFi sets up as DHCP
+and that has no IPv4 address (unplugged cable, silent DHCP server, or another manager that gave none) is reported by
+`tuxgate plan` and in the status after applying, without rejecting the configuration.
 
 WAN failover: when UniFi lists several WANs, map each of them in `[ports]` (for `eth6.832`, map `eth6`); each one needs
 its own default route (different metrics), which tuxgate gives the WANs it configures. In `apply` mode tuxgate pings through

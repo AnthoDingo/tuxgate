@@ -59,6 +59,8 @@ class Plan:
         self.lan = lan.wanted(udapi, self.ifmap, self.links, cfg.ports.values(), cfg.path_in_state(''), self.warnings)
         self.qos = qos.wanted(udapi, self.ifmap, self.warnings)
         live = net.live()
+        if getattr(cfg, 'mode', 'apply') != 'apply':  # in apply mode, applying reports it once the lease had time
+            self.warnings += wanif.no_address(self.wanif, live)
         for link in self.links:  # adresses futures des réseaux locaux
             entry = live.setdefault(link['name'], {'v6': []})
             entry.update(v4=link['addrs'], all4=link['addrs'])

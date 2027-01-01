@@ -65,9 +65,17 @@ on enables IPv6 forwarding and sets `accept_ra=2` on the WAN, so that it keeps l
 `tuxgate restore` puts the previous values back. If dnsmasq rejects the advertisements they are disabled with a
 warning, and the rest of the configuration is applied.
 
+WAN failover: when UniFi lists several WANs, map each of them in `[ports]` (for `eth6.832`, map `eth6`) and let the
+system configure them, each with its own default route (different metrics). In `apply` mode tuxgate pings through
+every WAN and sends the traffic through the first healthy one, by UniFi priority, using two routes (`0.0.0.0/1`
+and `128.0.0.0/1`) that leave the system's routes untouched. A link goes down after 3 failed probes and comes back
+after 5 successful ones; these thresholds differ from UniFi's. The emulated Gateway Lite has a single WAN port, so
+a controller does not send a second WAN for it yet.
+
 ## What is not
 
-- **WAN**: the Internet address (DHCP, static, PPPoE) is still configured by the system. Single WAN only.
+- **WAN**: the Internet addresses (DHCP, static, PPPoE) are still configured by the system. No load balancing and no
+  IPv6 failover.
 - **VPNs** other than WireGuard servers and clients: IPsec site-to-site, OpenVPN, WireGuard site-to-site and
   Teleport (which goes through the Ubiquiti cloud). `plan` reports them when enabled. MSS clamping is not applied.
   Policy-based routing towards a second WAN (such as a 4G backup) and over IPv6 is not handled either.

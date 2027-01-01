@@ -1,13 +1,13 @@
 """Interfaces, VLAN, ponts et routes : état voulu, puis réconciliation avec iproute2.
 
-Le WAN n'est jamais modifié : il reste géré par le système.
+WAN interfaces are never configured here: the system owns them (failover only adds routes, see wan.py).
 Seuls les objets créés par ce programme (mémorisés dans l'état) sont supprimés.
 """
 import ipaddress
 import json
 import subprocess
 
-from . import pbr, vpn
+from . import pbr, vpn, wan
 from .config import IFNAME
 
 ROUTE_PROTO = '99'
@@ -60,12 +60,13 @@ def wanted(udapi, cfg, warnings):
     for name in vpn.names(udapi):
         ifmap.names.setdefault(name, name)
     vlans, bridges, seen = [], [], set()
+    wans = wan.uids(udapi, cfg)
     for i in interfaces:
         ident = i.get('identification') or {}
         uid, kind = str(ident.get('id')), ident.get('type')
         enabled = (i.get('status') or {}).get('enabled', True)
         v4, v6 = [], []
-        is_wan = uid == cfg.wan or uid.startswith(cfg.wan + '.')
+        is_wan = uid in wans or uid.split('.')[0] in wans
         for a in i.get('addresses') or []:
             if uid == 'lo':
                 continue
@@ -77,7 +78,7 @@ def wanted(udapi, cfg, warnings):
                     warnings.append('%s : adresse IPv6 non gérée' % uid)
             elif a.get('type') == 'static':
                 v4.append(str(ipaddress.ip_interface(a['cidr'])))
-            elif uid != cfg.wan:
+            elif uid not in wans:
                 warnings.append('%s : adressage « %s » non géré' % (uid, a.get('type')))
         if is_wan:
             if v4 or kind != 'ethernet':
@@ -321,6 +322,8 @@ def reconcile(links, routes, state, log, policy=None, sysctl=None):
         keep = {(r[1] if r[0] == 'blackhole' else r[0], r[-1]) for r in ours}
         for r in _json(['ip', '-j', flag, 'route', 'show', 'proto', ROUTE_PROTO]):
             dst = r['dst'] if '/' in r['dst'] else r['dst'] + host
+            if dst in wan.HALVES and str(r.get('metric')) == wan.METRIC:  # WAN failover, handled by wan.py
+                continue
             if (dst, str(r.get('metric', 0))) not in keep:
                 run((['ip', flag, 'route', 'del'] + (['blackhole'] if r.get('type') == 'blackhole' else []) +
                      [dst, 'metric', str(r.get('metric', 0)), 'proto', ROUTE_PROTO]), check=False)

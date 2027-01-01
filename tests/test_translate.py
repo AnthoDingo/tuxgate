@@ -9,7 +9,7 @@ import unittest
 from ipaddress import ip_network
 from unittest import mock
 
-from tuxgate import engine, firewall, net
+from tuxgate import engine, firewall, net, wan
 
 FIXTURE = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-10.6.111.json')
 LIVE = net.live  # la vraie fonction : Base.setUp la remplace pendant les tests
@@ -753,6 +753,123 @@ class EngineSafety(Base):
             self.e.tick()
             apply.assert_not_called()
 
+
+
+class WanFailover(Base):
+    """Structure observed on a real gateway with two WANs (UniFi Cloud Gateway Fiber)."""
+    PORTS = {'eth0': 'lan0', 'eth1': 'wan0', 'eth6': 'fibre', 'eth5': 'backup'}
+
+    def setUp(self):
+        super().setUp()
+        self.u['interfaces'] += [
+            {'identification': {'id': 'eth5', 'type': 'ethernet'},
+             'addresses': [{'type': 'static', 'version': 'v4', 'cidr': '192.168.15.254/24'}]},
+            {'identification': {'id': 'eth6.832', 'type': 'vlan'}, 'vlan': {'id': 832, 'interface': {'id': 'eth6'}},
+             'addresses': [{'type': 'dynamic', 'version': 'v4'}]}]
+        self.u['services']['wanFailover'] = {'enabled': True, 'wanInterfaces': [
+            self.entry('eth5', 2, 1), self.entry('eth6.832', 1, 99), self.entry('wgclt2', 230, 10)],
+            'failoverGroups': [{'algorithm': 'single', 'interfaces': ['eth6.832']}]}
+        self.u['sla/policies'] = {'policies': [
+            {'id': 'p-' + d, 'probes': [{'id': d, 'monitors': [d + '-0', d + '-1']}]} for d in ('eth5', 'eth6.832')]}
+        self.u['sla/monitors'] = {'monitors': [
+            m for d in ('eth5', 'eth6.832') for m in (
+                {'id': d + '-0', 'type': 'icmp', 'target': 'ping.ui.com'},
+                {'id': d + '-1', 'type': 'dns', 'target': '192.0.2.53'},
+                {'id': d + '-9', 'type': 'icmp', 'target': '192.0.2.99'})]}
+
+    @staticmethod
+    def entry(dev, metric, weight):
+        return {'interface': dev, 'metric': metric, 'weight': weight,
+                'healthSLAModifier': {'policy': 'p-' + dev, 'probe': dev}}
+
+    def wan_plan(self, **kw):
+        return self.plan(ports=self.PORTS, **kw)
+
+    def test_priority_and_targets(self):
+        plan = self.wan_plan()
+        self.assertEqual([w['dev'] for w in plan.wans], ['fibre.832', 'backup'])  # the VPN is not a WAN port
+        self.assertEqual(plan.wans[0]['targets'], ['192.0.2.53', 'ping.ui.com'])
+        self.assertIn('WAN failover, by priority: fibre.832, backup', plan.describe())
+
+    def test_wans_are_never_configured(self):
+        names = {x['name'] for x in self.wan_plan().links}
+        self.assertFalse(names & {'backup', 'fibre', 'fibre.832'})
+
+    def test_disabled_or_unmapped(self):
+        plan = self.plan()  # the new ports are not in [ports]
+        self.assertEqual(plan.wans, [])
+        self.assertTrue(any('eth5 has no interface' in w for w in plan.warnings))
+        self.u['services']['wanFailover']['enabled'] = False
+        self.assertEqual(self.wan_plan().wans, [])
+
+    def test_load_balancing_is_reported(self):
+        self.u['services']['wanFailover']['failoverGroups'][0]['interfaces'] = ['eth6.832', 'eth5']
+        self.assertTrue(any('load balancing' in w for w in self.wan_plan().warnings))
+
+    def monitor(self):
+        self.calls, self.dead, logs = [], set(), []
+
+        def fake_run(cmd, check=True, stdin=None):
+            self.calls.append(cmd)
+            out = ''
+            if cmd[:5] == ['ip', '-j', '-4', 'route', 'show']:
+                out = json.dumps([{'dst': 'default', 'gateway': '198.51.100.1', 'protocol': 'dhcp'}])
+            code = int(cmd[0] == 'ping' and cmd[cmd.index('-I') + 1] in self.dead)
+            return types.SimpleNamespace(returncode=code, stdout=out, stderr='')
+
+        p = mock.patch.object(net, 'run', fake_run)
+        p.start()
+        self.addCleanup(p.stop)
+        return wan.Monitor(logs.append)
+
+    WANS = [{'dev': 'wan0', 'targets': ['192.0.2.1']}, {'dev': 'backup', 'targets': ['192.0.2.1']}]
+
+    def routed(self):
+        return [c[c.index('dev') + 1] for c in self.calls if c[:3] == ['ip', 'route', 'replace']]
+
+    def passes(self, monitor, n):
+        for _ in range(n):
+            self.calls.clear()
+            monitor.run(self.WANS)
+
+    def test_failover_and_return(self):
+        monitor = self.monitor()
+        self.passes(monitor, 1)
+        self.assertEqual(self.routed(), ['wan0', 'wan0'])
+        self.dead.add('wan0')
+        self.passes(monitor, wan.DOWN_AFTER - 1)
+        self.assertEqual(self.routed(), ['wan0', 'wan0'])
+        with mock.patch.object(net, 'live', return_value={'wan0': {'v4': ['203.0.113.2/24']}}):
+            self.passes(monitor, 1)
+        self.assertEqual(self.routed(), ['backup', 'backup'])
+        self.assertIn(['conntrack', '-D', '--reply-dst', '203.0.113.2'], self.calls)
+        self.dead.clear()
+        self.passes(monitor, wan.UP_AFTER - 1)
+        self.assertEqual(self.routed(), ['backup', 'backup'])
+        self.passes(monitor, 1)
+        self.assertEqual(self.routed(), ['wan0', 'wan0'])
+
+    def test_everything_down_gives_routing_back_to_the_system(self):
+        monitor = self.monitor()
+        self.passes(monitor, 1)
+        self.dead.update(('wan0', 'backup'))
+        self.passes(monitor, wan.DOWN_AFTER)
+        self.assertEqual(self.routed(), [])
+        self.assertEqual([c[3] for c in self.calls if c[:3] == ['ip', 'route', 'del']], list(wan.HALVES))
+
+    def test_failover_routes_survive_reconcile(self):
+        calls = []
+
+        def fake_run(cmd, check=True, stdin=None):
+            calls.append(cmd)
+            out = '[]'
+            if cmd[:4] == ['ip', '-j', '-4', 'route']:
+                out = json.dumps([{'dst': d, 'metric': 77} for d in wan.HALVES])
+            return types.SimpleNamespace(returncode=0, stdout=out, stderr='')
+
+        with mock.patch.object(net, 'run', fake_run):
+            net.reconcile([], [], {}, lambda m: None)
+        self.assertFalse([c for c in calls if c[:4] == ['ip', '-4', 'route', 'del']])
 
 if __name__ == '__main__':
     unittest.main()

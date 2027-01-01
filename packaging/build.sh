@@ -24,7 +24,7 @@ Version: $V
 Architecture: all
 Maintainer: tuxgate <root@localhost>
 Installed-Size: $(du -sk "$R/usr" | cut -f1)
-Depends: python3 (>= 3.9), python3-psutil, python3-pycryptodome, nftables, iproute2, wireguard-tools, procps, dnsmasq-base, iputils-ping, ca-certificates, systemd
+Depends: python3 (>= 3.9), python3-psutil, python3-pycryptodome, nftables, iproute2, wireguard-tools, procps, dnsmasq-base, iputils-ping, conntrack, ca-certificates, systemd
 Recommends: podman, slirp4netns, uidmap
 Section: net
 Priority: optional

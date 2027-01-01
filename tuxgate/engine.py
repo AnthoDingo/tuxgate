@@ -11,11 +11,11 @@ import tempfile
 import time
 import urllib.parse
 
-from . import dns, firewall, net, pbr, vpn
+from . import dns, firewall, net, pbr, vpn, wan
 
 KNOWN = {'interfaces', 'services', 'system', 'unifi', 'version', 'versionFormat', 'versionDetail', 'firewall/nat',
          'firewall/sets', 'firewall/filter', 'firewall/settings', 'routes/static', 'services/radius-profiles',
-         'firewall/pbr', 'routes/tables'} \
+         'firewall/pbr', 'routes/tables', 'sla/monitors', 'sla/policies'} \
     | vpn.HANDLED
 # Services sans équivalent ici : signalés seulement s'ils sont activés dans UniFi
 UNMANAGED = {'idsIps': 'IDS/IPS', 'upnp': 'UPnP', 'igmpProxy': 'proxy IGMP', 'arpInspection': 'inspection ARP'}
@@ -67,10 +67,13 @@ class Plan:
         self.dnsmasq = dns.render(udapi, self.ifmap, leases, self.warnings)
         # fallback: if dnsmasq rejects the IPv6 advertisements (syntax not verified everywhere), the rest still applies
         self.dnsmasq_no_ra = dns.render(udapi, self.ifmap, leases, [], ipv6=False)
-        try:
-            self.wan_dev = self.ifmap(cfg.wan)
-        except KeyError:
-            self.wan_dev = None
+        self.wan_devs = []
+        for uid in sorted(wan.uids(udapi, cfg)):
+            try:
+                self.wan_devs.append(self.ifmap(uid))
+            except KeyError:
+                pass
+        self.wans = wan.wanted(udapi, self.ifmap, self.warnings)
         for k in sorted(set(udapi) - KNOWN):
             if udapi[k]:
                 self.warnings.append('section « %s » non gérée' % k)
@@ -80,8 +83,6 @@ class Plan:
                 self.warnings.append('%s activé dans UniFi mais non géré' % label)
         if len((svc.get('mdns') or {}).get('interfaces') or []) > 1 and svc['mdns'].get('enabled'):
             self.warnings.append('relais mDNS entre réseaux non géré')
-        if len((svc.get('wanFailover') or {}).get('wanInterfaces') or []) > 1:
-            self.warnings.append('bascule entre plusieurs WAN non gérée')
         if any(c['config']['name'] == 'AUTHORIZED_GUESTS' for c in udapi['firewall/filter']) \
                 and cfg.guest_authorized == 'none':
             self.warnings.append('portail invité non géré : les invités n\'ont pas accès à Internet '
@@ -120,8 +121,8 @@ class Plan:
         if not (any(x.get('addrs6') for x in self.links) or 'enable-ra' in (self.dnsmasq or '')):
             return {}
         out = {'net/ipv6/conf/all/forwarding': '1'}
-        if self.wan_dev:
-            out['net/ipv6/conf/%s/accept_ra' % self.wan_dev] = '2'
+        for dev in self.wan_devs:
+            out['net/ipv6/conf/%s/accept_ra' % dev] = '2'
         return out
 
     def describe(self):
@@ -141,6 +142,8 @@ class Plan:
             out.append('Policy routing:')
             out += ['  table %d -> %s%s' % (t, v['dev'], ' (strict: blocked if the VPN goes down)' if v['strict'] else '')
                     for t, v in sorted(self.policy['tables'].items())]
+        if self.wans:
+            out.append('WAN failover, by priority: ' + ', '.join(w['dev'] for w in self.wans))
         out.append('Pare-feu : %d règles nftables' % self.nft.count(' counter '))
         out.append('DHCP : %d plages, %d baux fixes' % ((self.dnsmasq or '').count('\ndhcp-range='),
                                                         (self.dnsmasq or '').count('\ndhcp-host=')))
@@ -155,6 +158,7 @@ class Engine:
         self.cfg, self.log = cfg, log
         self.pending = False  # dernière configuration valide à rétablir
         self._last_refresh = None
+        self.monitor = wan.Monitor(log)
         os.makedirs(cfg.state_dir, mode=0o700, exist_ok=True)
         self.f = cfg.path_in_state
 
@@ -200,6 +204,7 @@ class Engine:
         write(self.f('dnsmasq.conf'), plan.dnsmasq or 'port=0\n')
         net.run(shlex.split(self.cfg.dnsmasq_reload))
         write(self.f('dynamic.json'), json.dumps(plan.dynamic))
+        write(self.f('wans.json'), json.dumps(plan.wans))
         self._last_refresh = None
         self.refresh()
         return failed
@@ -266,10 +271,11 @@ class Engine:
         state = read_json(self.f('state.json'), {})
         write(self.f('dnsmasq.conf'), 'port=0\n')
         net.run(shlex.split(self.cfg.dnsmasq_reload), check=False)
-        net.teardown(state, self.log)
+        net.teardown(state, self.log)  # also removes the failover routes
+        self.monitor = wan.Monitor(self.log)
         net.run(['nft', 'delete', 'table', 'inet', firewall.TABLE], check=False)
         write(self.f('state.json'), json.dumps(state))
-        for n in ('dynamic.json', 'last-good.json', 'last-good.nft'):
+        for n in ('dynamic.json', 'wans.json', 'last-good.json', 'last-good.nft'):
             try:
                 os.unlink(self.f(n))
             except FileNotFoundError:
@@ -313,3 +319,4 @@ class Engine:
             self.apply(raw)
         else:
             self.refresh()
+        self.monitor.run(read_json(self.f('wans.json'), []))

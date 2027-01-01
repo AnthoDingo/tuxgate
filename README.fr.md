@@ -65,9 +65,18 @@ Activer l'IPv6 active le routage IPv6 et met `accept_ra=2` sur le WAN, pour qu'i
 route ; `tuxgate restore` remet les valeurs précédentes. Si dnsmasq refuse les annonces, elles sont désactivées
 avec un avertissement et le reste de la configuration est appliqué.
 
+Bascule entre WAN : quand UniFi déclare plusieurs WAN, associez chacun dans `[ports]` (pour `eth6.832`, associez
+`eth6`) et laissez le système les configurer, chacun avec sa propre route par défaut (métriques différentes). En
+mode `apply`, tuxgate envoie des ping par chaque WAN et fait passer le trafic par le premier qui répond, dans
+l'ordre de priorité d'UniFi, au moyen de deux routes (`0.0.0.0/1` et `128.0.0.0/1`) qui laissent intactes celles
+du système. Un lien est déclaré hors service après 3 sondes en échec et rétabli après 5 réussies ; ces seuils
+diffèrent de ceux d'UniFi. La Gateway Lite émulée n'a qu'un port WAN : un contrôleur ne lui envoie pas encore de
+second WAN.
+
 ## Ce qui ne l'est pas
 
-- **WAN** : l'adresse Internet (DHCP, fixe, PPPoE) reste réglée par le système. Un seul WAN.
+- **WAN** : l'adresse Internet (DHCP, fixe, PPPoE) reste réglée par le système. Pas de répartition de charge ni de
+  bascule IPv6.
 - **VPN** autres que les serveurs et clients WireGuard : IPsec site à site, OpenVPN, WireGuard site à site et
   Teleport (qui passe par le cloud Ubiquiti). `plan` les signale s'ils sont activés. Le clamp MSS n'est pas appliqué.
   Le routage par politique vers un second WAN (une 4G de secours, par exemple) et en IPv6 n'est pas géré non plus.

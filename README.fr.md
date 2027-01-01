@@ -59,8 +59,8 @@ raison. Une sortie par le WAN, que le système assure déjà, est laissée telle
 de paquet `0x7e000000` à `0x7e00ffff` et les priorités `ip rule` 11000 à 11999.
 
 IPv6 sur les réseaux locaux : adresses statiques, et annonces de routeur (mode `ra-only`) émises par dnsmasq pour
-le /64 présent sur l'interface, avec les serveurs DNS IPv6 du serveur DHCP. Ce préfixe peut venir d'une délégation de préfixe obtenue par le système sur le
-WAN : tuxgate l'annonce mais ne le demande pas, et ne retire jamais une adresse qu'il n'a pas ajoutée lui-même.
+le /64 présent sur l'interface, avec les serveurs DNS IPv6 du serveur DHCP. Ce préfixe peut venir d'une délégation de préfixe (voir plus bas). tuxgate ne retire
+jamais une adresse qu'il n'a pas ajoutée lui-même.
 Activer l'IPv6 active le routage IPv6 et met `accept_ra=2` sur le WAN, pour qu'il continue d'apprendre sa propre
 route ; `tuxgate restore` remet les valeurs précédentes. Si dnsmasq refuse les annonces, elles sont désactivées
 avec un avertissement et le reste de la configuration est appliqué.
@@ -73,6 +73,14 @@ du système. Un lien est déclaré hors service après 3 sondes en échec et ré
 diffèrent de ceux d'UniFi. La Gateway Lite émulée n'a qu'un port WAN : un contrôleur ne lui envoie pas encore de
 second WAN.
 
+La délégation de préfixe IPv6 est assurée par systemd-networkd, qui doit déjà gérer l'interface WAN avec DHCPv6
+activé (`DHCP=yes` ou `ipv6`). Quand le contrôleur demande un préfixe au WAN, tuxgate ajoute un fichier
+complémentaire (drop-in) à côté du fichier `.network` du WAN avec la taille demandée, et un fichier
+`50-tuxgate-<interface>.network` par réseau local, qui prend un /64 de ce préfixe (le numéro du nom de l'interface
+choisit le /64 : `br20` prend le sous-réseau 20). Les annonces de routeur restent à dnsmasq. Le fichier du WAN
+n'est jamais modifié, et si networkd ne tourne pas ou ne gère pas le WAN, rien n'est écrit et l'échec est signalé.
+`tuxgate restore` supprime ces fichiers.
+
 ## Ce qui ne l'est pas
 
 - **WAN** : l'adresse Internet (DHCP, fixe, PPPoE) reste réglée par le système. Pas de répartition de charge ni de
@@ -80,8 +88,8 @@ second WAN.
 - **VPN** autres que les serveurs et clients WireGuard : IPsec site à site, OpenVPN, WireGuard site à site et
   Teleport (qui passe par le cloud Ubiquiti). `plan` les signale s'ils sont activés. Le clamp MSS n'est pas appliqué.
   Le routage par politique vers un second WAN (une 4G de secours, par exemple) et en IPv6 n'est pas géré non plus.
-- **IPv6** au-delà de ce qui précède : DHCPv6, les modes d'annonce de routeur autres que `ra-only`, le client de
-  délégation de préfixe lui-même (le système doit obtenir le préfixe). Les routes statiques IPv6 et le NAT IPv6
+- **IPv6** au-delà de ce qui précède : DHCPv6, les modes d'annonce de routeur autres que `ra-only`, les préfixes
+  délégués autres qu'un /64 par réseau local. Les routes statiques IPv6 et le NAT IPv6
   (DNAT/SNAT vers une adresse unique, seulement pour les règles `v6only`) sont appliqués ; une passerelle de
   l'autre famille d'adresses fait omettre la route.
 - IPS, QoS, UPnP, relais mDNS, portail invité, filtrage par application,

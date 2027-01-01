@@ -59,8 +59,8 @@ Routing out of the WAN, which the system already does, is left alone. tuxgate us
 `0x7e000000` to `0x7e00ffff` and the `ip rule` priorities 11000 to 11999.
 
 IPv6 on local networks: static addresses, and router advertisements (`ra-only` mode) sent by dnsmasq for the /64
-present on the interface, together with the IPv6 DNS servers of the DHCP server. That prefix may come from a prefix delegation obtained by the system on the WAN:
-tuxgate advertises it but does not request it, and never removes an address it did not add itself. Turning IPv6
+present on the interface, together with the IPv6 DNS servers of the DHCP server. That prefix may come from a prefix delegation (see below). tuxgate never removes an address it did not add
+itself. Turning IPv6
 on enables IPv6 forwarding and sets `accept_ra=2` on the WAN, so that it keeps learning its own route;
 `tuxgate restore` puts the previous values back. If dnsmasq rejects the advertisements they are disabled with a
 warning, and the rest of the configuration is applied.
@@ -72,6 +72,13 @@ and `128.0.0.0/1`) that leave the system's routes untouched. A link goes down af
 after 5 successful ones; these thresholds differ from UniFi's. The emulated Gateway Lite has a single WAN port, so
 a controller does not send a second WAN for it yet.
 
+IPv6 prefix delegation is done by systemd-networkd, which must already manage the WAN interface with DHCPv6
+enabled (`DHCP=yes` or `ipv6`). When the controller asks the WAN for a prefix, tuxgate adds a drop-in next to the
+WAN's `.network` file carrying the requested size, and one `50-tuxgate-<interface>.network` file per local network
+taking a /64 of it (the number in the interface name picks the /64, so `br20` gets subnet 20). Router advertisements
+stay with dnsmasq. The WAN's own file is never edited, and if networkd is not running or does not manage the WAN,
+nothing is written and the failure is reported. `tuxgate restore` removes these files.
+
 ## What is not
 
 - **WAN**: the Internet addresses (DHCP, static, PPPoE) are still configured by the system. No load balancing and no
@@ -79,8 +86,8 @@ a controller does not send a second WAN for it yet.
 - **VPNs** other than WireGuard servers and clients: IPsec site-to-site, OpenVPN, WireGuard site-to-site and
   Teleport (which goes through the Ubiquiti cloud). `plan` reports them when enabled. MSS clamping is not applied.
   Policy-based routing towards a second WAN (such as a 4G backup) and over IPv6 is not handled either.
-- **IPv6** beyond the above: DHCPv6, the router-advertisement modes other than `ra-only`, the prefix delegation
-  client itself (the system must obtain the prefix). Static IPv6 routes and IPv6 NAT (DNAT/SNAT to a single
+- **IPv6** beyond the above: DHCPv6, the router-advertisement modes other than `ra-only`, delegated prefixes
+  other than a /64 per local network. Static IPv6 routes and IPv6 NAT (DNAT/SNAT to a single
   address, only for rules marked `v6only`) are applied; a gateway of the other IP family skips the route.
 - IPS, QoS, UPnP, mDNS relay, guest portal, filtering by application,
   domain or country.

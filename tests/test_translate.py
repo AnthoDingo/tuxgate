@@ -9,7 +9,7 @@ import unittest
 from ipaddress import ip_network
 from unittest import mock
 
-from tuxgate import engine, firewall, net, wan
+from tuxgate import engine, firewall, net, pd, wan
 
 FIXTURE = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-10.6.111.json')
 LIVE = net.live  # la vraie fonction : Base.setUp la remplace pendant les tests
@@ -487,10 +487,87 @@ class Ipv6(Base):
         self.assertEqual({x['name']: x['addrs6'] for x in plan.links}['br20'], ['fd00:20::1/64'])
         self.assertTrue(any('br20 : adresse IPv6 non gérée' in w for w in plan.warnings))
 
-    def test_prefix_delegation_is_left_to_the_system(self):
-        br20 = next(i for i in self.u['interfaces'] if i['identification']['id'] == 'br20')
-        br20['ipv6'] = {'dhcp6PDUseSize': 64, 'dhcp6PDUseFromInterface': 'eth1'}
-        self.assertTrue(any('prefix delegation' in w and 'br20' in w for w in self.plan().warnings))
+    def delegate(self, use_size=64, request=56, use_from='eth1'):
+        """The shape a real UniFi gateway uses: the WAN requests a prefix, a local network takes a /64 of it."""
+        by_id = {i['identification']['id']: i for i in self.u['interfaces']}
+        by_id['eth1']['ipv6'] = {'dhcp6PDRequestEnabled': True, 'dhcp6PDRequestSize': request}
+        by_id['br20']['ipv6'] = {'dhcp6PDUseSize': use_size, 'dhcp6PDUseFromInterface': use_from}
+
+    def test_prefix_delegation_is_planned(self):
+        self.delegate()
+        self.assertEqual(self.plan().pd, {'wan': 'wan0', 'size': 56, 'down': {'br20': 20}})
+        self.assertEqual(self.setUp() or self.plan().pd, None)  # nothing asks for a prefix
+
+    def test_prefix_delegation_refuses_what_it_cannot_do(self):
+        for kw, text in (({'use_size': 60}, 'only /64'), ({'request': 64}, 'size /64 not handled'),
+                         ({'use_from': 'eth0'}, 'another interface')):
+            with self.subTest(kw):
+                self.setUp()
+                self.delegate(**kw)
+                plan = self.plan()
+                self.assertIsNone(plan.pd)
+                self.assertTrue(any(text in w for w in plan.warnings), plan.warnings)
+
+    def pd_run(self, plan_pd, state=None, managed=True, active=True):
+        """pd.apply on a temporary directory, with a simulated networkctl and systemctl."""
+        calls = []
+
+        def fake_run(cmd, check=True, stdin=None):
+            calls.append(cmd)
+            if cmd[0] == 'systemctl':
+                return types.SimpleNamespace(returncode=0 if active else 3, stdout='', stderr='')
+            out = json.dumps({'NetworkFile': '/etc/systemd/network/10-wan.network' if managed else None}) \
+                if cmd[:2] == ['networkctl', 'status'] else ''
+            return types.SimpleNamespace(returncode=0, stdout=out, stderr='')
+
+        state = {} if state is None else state
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pd, 'NETWORKD_DIR', tmp), \
+                mock.patch.object(net, 'run', fake_run):
+            failed = pd.apply(plan_pd, state, lambda m: None)
+            found = {os.path.relpath(os.path.join(d, f), tmp): open(os.path.join(d, f)).read()
+                     for d, _, fs in os.walk(tmp) for f in fs}
+        return failed, found, calls, state
+
+    def test_prefix_delegation_files(self):
+        self.delegate()
+        failed, found, calls, state = self.pd_run(self.plan().pd)
+        self.assertEqual(failed, [])
+        self.assertEqual(sorted(found), ['10-wan.network.d/50-tuxgate-pd.conf', '50-tuxgate-br20.network'])
+        self.assertIn('PrefixDelegationHint=::/56', found['10-wan.network.d/50-tuxgate-pd.conf'])
+        lan = found['50-tuxgate-br20.network']
+        for line in ('Name=br20', 'DHCPPrefixDelegation=yes', 'UplinkInterface=wan0', 'SubnetId=20', 'Announce=no',
+                     'KeepConfiguration=static'):
+            self.assertIn(line + '\n', lan)
+        self.assertIn(['networkctl', 'reconfigure', 'br20', 'wan0'], calls)
+        self.assertEqual(len(state['pd']), 2)
+
+    def test_prefix_delegation_writes_nothing_when_networkd_does_not_manage_the_wan(self):
+        self.delegate()
+        for kw in ({'managed': False}, {'active': False}):
+            failed, found, _, state = self.pd_run(self.plan().pd, **kw)
+            self.assertEqual(found, {})
+            self.assertEqual(len(failed), 1)
+
+    def test_prefix_delegation_cleans_up_only_its_own_files(self):
+        self.delegate()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pd, 'NETWORKD_DIR', tmp), \
+                mock.patch.object(net, 'run', lambda cmd, check=True, stdin=None: types.SimpleNamespace(
+                    returncode=0, stderr='', stdout=json.dumps({'NetworkFile': '/x/10-wan.network'})
+                    if cmd[:2] == ['networkctl', 'status'] else '')):
+            foreign = os.path.join(tmp, '10-wan.network')
+            open(foreign, 'w').write('[Match]\nName=wan0\n')
+            state = {}
+            pd.apply(self.plan().pd, state, lambda m: None)
+            pd.apply(None, state, lambda m: None)  # the controller stopped asking
+            self.assertEqual(os.listdir(tmp), ['10-wan.network'])  # the empty drop-in directory goes too
+            self.assertEqual(open(foreign).read(), '[Match]\nName=wan0\n')
+            self.assertEqual(state['pd'], [])
+
+    def test_subnet_ids_are_stable_and_unique(self):
+        self.assertEqual(pd._subnet_ids(['br0', 'br20', 'br100']), {'br0': 0, 'br20': 20, 'br100': 100})
+        ids = pd._subnet_ids(['br5', 'vlan5', 'lan'])
+        self.assertEqual(len(set(ids.values())), 3)
+        self.assertEqual(ids['br5'], 5)
 
     def test_router_advertisement(self):
         plan = self.plan()

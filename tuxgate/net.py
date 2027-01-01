@@ -86,9 +86,6 @@ def wanted(udapi, cfg, warnings):
             continue
         if kind == 'loopback' or not enabled:
             continue
-        if (i.get('ipv6') or {}).get('dhcp6PDUseFromInterface'):
-            warnings.append('%s: IPv6 prefix delegation: the system must provide the prefix (DHCPv6-PD client '
-                            'on the WAN), tuxgate advertises the /64 present on the interface' % uid)
         if kind == 'ethernet':
             if uid not in cfg.ports:
                 warnings.append('%s : port sans interface dans [ports], ignoré' % uid)

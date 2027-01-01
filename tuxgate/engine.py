@@ -11,7 +11,7 @@ import tempfile
 import time
 import urllib.parse
 
-from . import dns, firewall, net, pbr, vpn, wan
+from . import dns, firewall, net, pbr, pd, vpn, wan
 
 KNOWN = {'interfaces', 'services', 'system', 'unifi', 'version', 'versionFormat', 'versionDetail', 'firewall/nat',
          'firewall/sets', 'firewall/filter', 'firewall/settings', 'routes/static', 'services/radius-profiles',
@@ -53,6 +53,7 @@ class Plan:
         self.ifmap, self.links = net.wanted(udapi, cfg, self.warnings)
         self.routes = net.wanted_routes(udapi, cfg, self.ifmap, self.warnings) + vpn.routes(self.links)
         self.warnings += vpn.unmanaged(udapi)
+        self.pd = pd.wanted(udapi, cfg, self.ifmap, self.warnings)
         live = net.live()
         for link in self.links:  # adresses futures des réseaux locaux
             entry = live.setdefault(link['name'], {'v6': []})
@@ -199,6 +200,7 @@ class Engine:
         net.run(['nft', '-f', '-'], stdin=plan.nft)
         try:
             failed = net.reconcile(plan.links, plan.routes, state, self.log, plan.policy, plan.sysctl)
+            failed += pd.apply(plan.pd, state, self.log)
         finally:
             write(self.f('state.json'), json.dumps(state))
         write(self.f('dnsmasq.conf'), plan.dnsmasq or 'port=0\n')
@@ -272,6 +274,7 @@ class Engine:
         write(self.f('dnsmasq.conf'), 'port=0\n')
         net.run(shlex.split(self.cfg.dnsmasq_reload), check=False)
         net.teardown(state, self.log)  # also removes the failover routes
+        pd.remove(state, self.log)
         self.monitor = wan.Monitor(self.log)
         net.run(['nft', 'delete', 'table', 'inet', firewall.TABLE], check=False)
         write(self.f('state.json'), json.dumps(state))

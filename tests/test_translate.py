@@ -2220,8 +2220,39 @@ class SecondWanHealth(unittest.TestCase):
         def measure(dev, target):
             calls.append((dev, target))
             return seen
-        wanhealth.add(payload, self.PORTS, measure, lambda: 1234)
+        wanhealth.add(payload, self.PORTS, measure, lambda: 1234, self.read6)
         return calls
+
+    @staticmethod
+    def read6(dev):
+        return {'ens38': ['2001:db8:0:1::5/64']}.get(dev, [])
+
+    def test_the_ipv6_address_of_a_wan_is_given_to_the_controller(self):
+        p = self.payload()
+        self.add(p, {'latency': 6.8, 'loss': 0.0, 'gateway': None})
+        self.assertEqual(p['if_table'][1]['ipv6'], ['2001:db8:0:1::5'])  # without the prefix length, as for a LAN
+        self.assertEqual(p['network_table'][1]['addresses'], ['2001:db8:0:1::5/64'])
+        self.assertNotIn('ipv6', p['if_table'][0])  # the first WAN has none
+        self.assertNotIn('addresses', p['network_table'][0])
+        self.add(p, {'latency': 6.8, 'loss': 0.0, 'gateway': None})  # the next inform: no duplicate
+        self.assertEqual(p['network_table'][1]['addresses'], ['2001:db8:0:1::5/64'])
+        p = self.payload()
+        wanhealth.add(p, self.PORTS[:2] + [dict(self.PORTS[2], type='lan')], lambda *a: self.fail('measured'),
+                      lambda: 1, self.read6)
+        self.assertNotIn('ipv6', p['if_table'][1])  # only the WANs
+
+    def test_only_the_stable_global_addresses_are_read(self):
+        info = [{'local': '2001:db8:0:1::5', 'prefixlen': 64, 'scope': 'global', 'mngtmpaddr': True},
+                {'local': '2001:db8:0:1:aaaa::1', 'prefixlen': 64, 'scope': 'global', 'temporary': True},
+                {'local': '2001:db8:0:9::1', 'prefixlen': 64, 'scope': 'global', 'deprecated': True},
+                {'local': '2001:db8:0:8::1', 'prefixlen': 64, 'scope': 'global', 'tentative': True},
+                {'local': 'fe80::1', 'prefixlen': 64, 'scope': 'link'}]
+        out = types.SimpleNamespace(stdout=json.dumps([{'ifname': 'ens38', 'addr_info': info}]))
+        with mock.patch.object(wanhealth.subprocess, 'run', return_value=out) as run:
+            self.assertEqual(wanhealth.global_v6('ens38'), ['2001:db8:0:1::5/64'])
+            self.assertEqual(run.call_args[0][0][:5], ['ip', '-j', '-6', 'addr', 'show'])
+        with mock.patch.object(wanhealth.subprocess, 'run', side_effect=OSError('no ip')):
+            self.assertEqual(wanhealth.global_v6('ens38'), [])
 
     def test_a_second_wan_that_answers_is_online(self):
         p = self.payload()
@@ -2249,10 +2280,10 @@ class SecondWanHealth(unittest.TestCase):
 
     def test_nothing_changes_with_one_wan(self):
         p = self.payload()
-        wanhealth.add(p, self.PORTS[:2], lambda *a: self.fail('measured'), lambda: 1)
+        wanhealth.add(p, self.PORTS[:2], lambda *a: self.fail('measured'), lambda: 1, self.read6)
         self.assertEqual(list(p['uptime_stats']), ['WAN'])
         p = {'if_table': []}  # a gateway that sends no uptime_stats (the classic USG models)
-        wanhealth.add(p, self.PORTS, lambda *a: self.fail('measured'), lambda: 1)
+        wanhealth.add(p, self.PORTS, lambda *a: self.fail('measured'), lambda: 1, self.read6)
         self.assertEqual(p, {'if_table': []})
 
     def test_a_wan_is_measured_once_a_minute(self):

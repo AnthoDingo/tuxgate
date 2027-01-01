@@ -44,6 +44,39 @@ def probe(dev, target):
     return out
 
 
+def global_v6(dev):
+    """-> ['address/prefix length'] of the global IPv6 addresses `dev` uses: no temporary, deprecated or tentative
+    one (the controller shows the address of the WAN, not the ones that come and go)."""
+    try:
+        res = subprocess.run(['ip', '-j', '-6', 'addr', 'show', 'dev', dev, 'scope', 'global'], capture_output=True,
+                             text=True, timeout=5)
+        out = []
+        for i in json.loads(res.stdout or '[]'):
+            for a in i.get('addr_info') or []:
+                if a.get('scope') == 'global' and not any(a.get(f) for f in ('temporary', 'deprecated', 'tentative')):
+                    out.append('%s/%s' % (a['local'], a.get('prefixlen', 64)))
+        return out
+    except (subprocess.SubprocessError, OSError, ValueError, KeyError):
+        return []
+
+
+def _ipv6(payload, wans, read6):
+    """The emulator gives the IPv6 addresses of a port only when its collector knows them, and the Linux collector
+    does not: without them the controller shows no IPv6 address for a WAN."""
+    by_name = {e.get('name'): e for e in payload.get('if_table') or []}
+    networks = {e.get('name'): e for e in payload.get('network_table') or []}
+    for port in wans:
+        found = read6(port['realif']) if port.get('realif') else []
+        if not found:
+            continue
+        ifname = port.get('ifname')
+        if ifname in by_name:
+            by_name[ifname]['ipv6'] = [a.split('/')[0] for a in found]
+        if ifname in networks:
+            have = networks[ifname].setdefault('addresses', [])
+            have += [a for a in found if a not in have]
+
+
 class Cache:
     """Measures at most once every EVERY seconds per interface; the last result is reused in between."""
 
@@ -58,11 +91,14 @@ class Cache:
         return value
 
 
-def add(payload, ports, measure, uptime):
-    """Complete an inform payload for the WANs listed after the first one in `ports` (the gateway's port table).
-    `measure(dev, target)` -> what `probe` returns; `uptime()` -> seconds since boot."""
+def add(payload, ports, measure, uptime, read6=global_v6):
+    """Complete an inform payload: the IPv6 addresses of every WAN, and the health of the WANs listed after the
+    first one in `ports` (the gateway's port table).
+    `measure(dev, target)` -> what `probe` returns; `uptime()` -> seconds since boot; `read6(dev)` -> addresses."""
     stats = payload.get('uptime_stats')
     wans = [p for p in ports if str(p.get('type')).lower() == 'wan']
+    if isinstance(stats, dict):  # a UniFi OS gateway: the classic USG models describe their WANs otherwise
+        _ipv6(payload, wans, read6)
     if not isinstance(stats, dict) or len(wans) < 2:
         return
     first = stats.get(str(wans[0].get('name'))) or stats.get('WAN') or {}

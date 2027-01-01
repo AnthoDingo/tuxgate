@@ -58,7 +58,7 @@ def emulator_edit(cfg, fn):
 
 def set_lan_realif(cfg, bridge):
     """Les statistiques du LAN se lisent sur le pont une fois celui-ci créé."""
-    lan = next(k for k in cfg.ports if k != cfg.wan)
+    lan = cfg.lan
 
     def fn(cp):
         ports = json.loads(cp.get('gateway', 'ports'))
@@ -77,6 +77,27 @@ def set_mode(mode):
         f.write('\n'.join(lines) + '\n')
 
 
+def layout(lan, wan, wan2=''):
+    """What "setup" writes for the emulated gateway: its model, and how its ports map to Linux interfaces.
+
+    Without a second WAN it is the emulator's Gateway Lite (eth0 = LAN, eth1 = WAN). With one it presents the model
+    of a UniFi Cloud Gateway Fiber (UCGF), whose ports are named as in its UniFi configuration: WAN1 is eth6 and
+    WAN2 is eth5. The controller accepting that model is not verified (see the README).
+    -> {'wan': name of the WAN in [ports], 'wan2', 'ports': {emulated name: Linux interface} for gw.conf,
+        'emulated': port list of the emulator, 'device', 'display'}"""
+    if not wan2:
+        return {'wan': 'eth1', 'wan2': '', 'device': 'UXG', 'display': 'Gateway Lite',
+                'ports': {'eth0': lan, 'eth1': wan},
+                'emulated': [{'ifname': 'eth0', 'name': 'LAN', 'type': 'lan', 'realif': lan},
+                             {'ifname': 'eth1', 'name': 'WAN', 'type': 'wan', 'realif': wan}]}
+    return {'wan': 'eth6', 'wan2': 'eth5', 'device': 'UCGF', 'display': 'UniFi Cloud Gateway Fiber',
+            'ports': {'eth0': lan, 'eth5': wan2, 'eth6': wan},
+            # the first WAN listed is the one the emulator reports routes and gateways for
+            'emulated': [{'ifname': 'eth0', 'name': 'LAN', 'type': 'lan', 'realif': lan},
+                         {'ifname': 'eth6', 'name': 'WAN', 'type': 'wan', 'realif': wan},
+                         {'ifname': 'eth5', 'name': 'WAN2', 'type': 'wan', 'realif': wan2}]}
+
+
 def cmd_setup(a):
     live = {k: v for k, v in net.live().items() if k != 'lo'}
     if not a.wan or not a.lan:
@@ -89,8 +110,10 @@ def cmd_setup(a):
         url = a.controller or input('Adresse du contrôleur UniFi (IP, ou 127.0.0.1 si sur cette machine) : ').strip()
     except EOFError:
         sys.exit('Précisez --wan, --lan et --controller')
-    if wan not in live or lan not in live or wan == lan:
-        sys.exit('Interfaces invalides : %s / %s' % (wan, lan))
+    wan2 = a.wan2 or ''
+    if wan not in live or lan not in live or wan == lan or (wan2 and (wan2 not in live or wan2 in (wan, lan))):
+        sys.exit('Interfaces invalides : %s / %s%s' % (wan, lan, ' / ' + wan2 if wan2 else ''))
+    lay = layout(lan, wan, wan2)
     if '://' not in url:
         url = 'http://%s:8080/inform' % url
     if os.path.exists(CONF) and not ask('%s existe : le remplacer ? L\'adoption sera à refaire.' % CONF, a.yes):
@@ -100,12 +123,11 @@ def cmd_setup(a):
         f.write('''[general]
 # dry-run : affiche ce qui serait fait ; apply : applique réellement (« tuxgate enable »)
 mode = dry-run
-wan = eth1
-
+wan = %s
+%s
 [ports]
-# port de la Gateway Lite émulée = interface Linux
-eth0 = %s
-eth1 = %s
+# port de la passerelle émulée = interface Linux
+%s
 
 [safety]
 # Retour arrière si le contrôleur reste injoignable après une application
@@ -117,25 +139,26 @@ always_allow = %s
 [guest]
 # Le portail invité n'est pas géré. none : invités sans Internet ; all : tous autorisés
 authorized = none
-''' % (lan, wan, a.always_allow or ''))
+''' % (lay['wan'], 'wan2 = %s\n' % lay['wan2'] if wan2 else '',
+       '\n'.join('%s = %s' % kv for kv in lay['ports'].items()), a.always_allow or ''))
     cfg = Config()
     os.makedirs(cfg.state_dir, mode=0o700, exist_ok=True)
     ip = live[lan]['v4'][0].split('/')[0] if live[lan]['v4'] else '192.168.1.1'
-    ports = [{'ifname': 'eth0', 'name': 'LAN', 'type': 'lan', 'realif': lan},
-             {'ifname': 'eth1', 'name': 'WAN', 'type': 'wan', 'realif': wan}]
+    ports = lay['emulated']
     write(cfg.emulator_conf, '''[global]
 pid_file = /run/tuxgate-inform.pid
 disable_broadcast = True
 
 [gateway]
-device = UXG
-ports = %s
+device = %s
+%sports = %s
 lan_ip = %s
 lan_mac = %s
 url = %s
 dhcp_lease_file = %s
 dhcp_lease_format = dnsmasq
-''' % (json.dumps(ports), ip, live[lan]['mac'], url, cfg.path_in_state('dnsmasq.leases')))
+''' % (lay['device'], 'device_display = %s\n' % lay['display'] if wan2 else '', json.dumps(ports), ip,
+       live[lan]['mac'], url, cfg.path_in_state('dnsmasq.leases')))
     write(cfg.path_in_state('inform.env'), 'UNIFI_ADOPT_URL=%s\n' % url)
     systemctl('enable', *SERVICES)
     systemctl('restart', 'tuxgate-apply.service', 'tuxgate-inform.service')
@@ -187,7 +210,7 @@ def cmd_enable(a):
     if ok:
         set_mode('apply')
         systemctl('enable', '-q', *SERVICES)
-        lan = cfg.ports[next(k for k in cfg.ports if k != cfg.wan)]
+        lan = cfg.ports[cfg.lan]
         set_lan_realif(cfg, next((x['name'] for x in plan.links if lan in x.get('members', [])), None))
     systemctl('restart', 'tuxgate-apply.service', 'tuxgate-inform.service')
     sys.exit(0 if ok else 1)
@@ -298,6 +321,7 @@ def main():
     s = add('setup', cmd_setup, 'configure les interfaces et le contrôleur (simulation)')
     s.add_argument('--wan')
     s.add_argument('--lan')
+    s.add_argument('--wan2', help='second interface WAN : présente une passerelle à deux WAN (UCGF), voir le README')
     s.add_argument('--controller', help='IP du contrôleur ou URL inform')
     s.add_argument('--always-allow', help='réseaux toujours autorisés vers cette machine')
     s.add_argument('-y', '--yes', action='store_true')

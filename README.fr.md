@@ -107,8 +107,12 @@ Bascule entre WAN : quand UniFi déclare plusieurs WAN, associez chacun dans `[p
 mode `apply`, tuxgate envoie des ping par chaque WAN et fait passer le trafic par le premier qui répond, dans
 l'ordre de priorité d'UniFi, au moyen de deux routes (`0.0.0.0/1` et `128.0.0.0/1`) qui laissent intactes celles
 du système. Un lien est déclaré hors service après 3 sondes en échec et rétabli après 5 réussies ; ces seuils
-diffèrent de ceux d'UniFi. La Gateway Lite émulée n'a qu'un port WAN : un contrôleur ne lui envoie pas encore de
-second WAN.
+diffèrent de ceux d'UniFi. La Gateway Lite émulée n'a qu'un port WAN : un contrôleur ne lui envoie pas de second
+WAN. `tuxgate setup --wan2 <interface>` présente à la place le modèle d'une UniFi Cloud Gateway Fiber (UCGF), nommé
+comme le vrai : le WAN1 est `eth6`, le WAN2 `eth5` (`[general] wan` et `wan2`, ainsi que `[ports]`, sont écrits pour
+vous). C'est expérimental : on n'a pas vérifié qu'un contrôleur adopte ce modèle puis envoie les deux WAN, faute de
+contrôleur de test. Le journal de démarrage de l'émulateur signale que le WAN n'est pas sur `eth1` ; cet
+avertissement est normal ici.
 
 La délégation de préfixe IPv6 est assurée par systemd-networkd, qui doit déjà gérer l'interface WAN avec DHCPv6
 activé (`DHCP=yes` ou `ipv6`). Quand le contrôleur demande un préfixe au WAN, tuxgate ajoute un fichier

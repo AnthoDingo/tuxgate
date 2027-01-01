@@ -28,6 +28,11 @@ class Config:
             raise ConfigError('[ports] doit décrire au moins un LAN et le WAN (%s)' % self.wan)
         if len(set(self.ports.values())) != len(self.ports):
             raise ConfigError('une même interface physique est affectée à deux ports')
+        self.wan2 = cp.get('general', 'wan2', fallback='')  # optional second WAN, as named in [ports]
+        if self.wan2 and (self.wan2 not in self.ports or self.wan2 == self.wan):
+            raise ConfigError('[general] wan2 must name a port of [ports] other than wan (%s)' % self.wan)
+        # the port the emulated LAN stands for: the first one that is not a WAN
+        self.lan = next((k for k in self.ports if k not in (self.wan, self.wan2)), None)
         self.mode = cp.get('general', 'mode', fallback='dry-run')
         if self.mode not in ('dry-run', 'apply'):
             raise ConfigError('mode doit valoir dry-run ou apply')

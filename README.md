@@ -101,7 +101,11 @@ system configure them, each with its own default route (different metrics). In `
 every WAN and sends the traffic through the first healthy one, by UniFi priority, using two routes (`0.0.0.0/1`
 and `128.0.0.0/1`) that leave the system's routes untouched. A link goes down after 3 failed probes and comes back
 after 5 successful ones; these thresholds differ from UniFi's. The emulated Gateway Lite has a single WAN port, so
-a controller does not send a second WAN for it yet.
+a controller does not send a second WAN for it. `tuxgate setup --wan2 <interface>` presents instead the model of
+a UniFi Cloud Gateway Fiber (UCGF), named like the real one: WAN1 is `eth6`, WAN2 is `eth5` (`[general] wan` and
+`wan2`, and `[ports]` are written for you). This is experimental: whether a controller adopts that model and then
+sends both WANs has not been checked, because there is no test controller. The emulator's own start-up log warns
+that the WAN is not on `eth1`; that warning is expected here.
 
 IPv6 prefix delegation is done by systemd-networkd, which must already manage the WAN interface with DHCPv6
 enabled (`DHCP=yes` or `ipv6`). When the controller asks the WAN for a prefix, tuxgate adds a drop-in next to the

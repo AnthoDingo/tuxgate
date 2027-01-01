@@ -13,7 +13,8 @@ import unittest
 from ipaddress import ip_network
 from unittest import mock
 
-from tuxgate import engine, firewall, geoip, ids, lan, net, pd, qos, switch, wan
+from tuxgate import cli, engine, firewall, geoip, ids, lan, net, pd, qos, switch, wan
+from tuxgate import config as tg_config
 
 FIXTURE = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-10.6.111.json')
 RECENT = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-recent.json')
@@ -1216,6 +1217,78 @@ class UnicastRoutes(Base):
     def test_a_route_in_the_main_table_is_kept(self):
         routes, _ = self.routes({'destination': '10.2.0.0/24', 'table': 254, 'nexthops': [{'gateway': '192.168.1.60'}]})
         self.assertEqual(routes, [['10.2.0.0/24', 'via', '192.168.1.60', 'metric', '1']])
+
+
+class Setup(unittest.TestCase):
+    """"tuxgate setup": the files it writes, for one WAN (Gateway Lite) and for two (UCGF)."""
+    LIVE_IFACES = {n: {'mac': '02:00:00:00:00:0%d' % i, 'v4': ['10.1.0.%d/24' % i], 'v6': []}
+                   for i, n in enumerate(('lo', 'lan0', 'wan0', 'wan1'))}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.conf = os.path.join(self.tmp.name, 'gw.conf')
+        self.files = {}
+        patches = [mock.patch.object(cli, 'CONF', self.conf), mock.patch.object(tg_config, 'CONF', self.conf),
+                   mock.patch.object(net, 'live', return_value=self.LIVE_IFACES),
+                   mock.patch.object(cli, 'systemctl'), mock.patch.object(cli.os, 'makedirs'),
+                   mock.patch.object(cli, 'write', side_effect=lambda p, t, *a, **k: self.files.update({p: t}))]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def setup(self, **kw):
+        args = dict(wan='wan0', lan='lan0', wan2=None, controller='127.0.0.1', always_allow=None, yes=True)
+        args.update(kw)
+        cli.cmd_setup(types.SimpleNamespace(**args))
+        cfg = tg_config.Config(self.conf)
+        emu = next(t for p, t in self.files.items() if p.endswith('emulator.conf'))
+        return cfg, emu
+
+    def test_layout(self):
+        lite = cli.layout('lan0', 'wan0')
+        self.assertEqual((lite['wan'], lite['device'], lite['ports']), ('eth1', 'UXG', {'eth0': 'lan0', 'eth1': 'wan0'}))
+        two = cli.layout('lan0', 'wan0', 'wan1')
+        self.assertEqual((two['wan'], two['wan2'], two['device']), ('eth6', 'eth5', 'UCGF'))
+        self.assertEqual(two['ports'], {'eth0': 'lan0', 'eth5': 'wan1', 'eth6': 'wan0'})
+        self.assertEqual([(p['ifname'], p['type']) for p in two['emulated']],
+                         [('eth0', 'lan'), ('eth6', 'wan'), ('eth5', 'wan')])  # WAN1 comes first
+
+    def test_one_wan_is_unchanged(self):
+        cfg, emu = self.setup()
+        self.assertEqual((cfg.wan, cfg.wan2, cfg.lan, cfg.ports), ('eth1', '', 'eth0', {'eth0': 'lan0', 'eth1': 'wan0'}))
+        self.assertIn('device = UXG\nports = ', emu)
+        self.assertNotIn('device_display', emu)
+        with open(self.conf) as f:
+            self.assertNotIn('wan2', f.read())
+
+    def test_two_wans(self):
+        cfg, emu = self.setup(wan2='wan1')
+        self.assertEqual((cfg.wan, cfg.wan2, cfg.lan), ('eth6', 'eth5', 'eth0'))
+        self.assertEqual(cfg.ports, {'eth0': 'lan0', 'eth5': 'wan1', 'eth6': 'wan0'})
+        self.assertIn('device = UCGF\ndevice_display = UniFi Cloud Gateway Fiber\nports = ', emu)
+        ports = json.loads(re.search(r'^ports = (.*)$', emu, re.M).group(1))
+        self.assertEqual([(p['ifname'], p['realif']) for p in ports],
+                         [('eth0', 'lan0'), ('eth6', 'wan0'), ('eth5', 'wan1')])
+
+    def test_bad_second_wan(self):
+        for wan2 in ('wan0', 'lan0', 'nothere'):
+            with self.subTest(wan2), self.assertRaises(SystemExit):
+                self.setup(wan2=wan2)
+        self.assertEqual(self.files, {})
+
+    def test_config_checks_the_second_wan(self):
+        text = '[general]\nwan = eth6\nwan2 = %s\n[ports]\neth0 = lan0\neth6 = wan0\neth5 = wan1\n'
+        for bad in ('eth6', 'eth9'):
+            with open(self.conf, 'w') as f:
+                f.write(text % bad)
+            with self.subTest(bad), self.assertRaises(tg_config.ConfigError):
+                tg_config.Config(self.conf)
+
+    def test_the_lan_is_not_a_wan(self):
+        with open(self.conf, 'w') as f:  # WAN listed before the LAN: the LAN is still found
+            f.write('[general]\nwan = eth6\nwan2 = eth5\n[ports]\neth6 = wan0\neth5 = wan1\neth0 = lan0\n')
+        self.assertEqual(tg_config.Config(self.conf).lan, 'eth0')
 
 
 class RecentController(unittest.TestCase):

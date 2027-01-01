@@ -1,0 +1,11 @@
+[Unit]
+Description=tuxgate: intrusion detection on the local networks (Suricata, passive)
+After=network.target
+ConditionPathExists=/var/lib/tuxgate/suricata.env
+
+[Service]
+# Written by tuxgate: interfaces and HOME_NET
+EnvironmentFile=/var/lib/tuxgate/suricata.env
+ExecStart=/usr/bin/suricata -c /etc/suricata/suricata.yaml --pidfile /run/tuxgate-suricata.pid $SURICATA_ARGS
+Restart=on-failure
+RestartSec=30

@@ -10,7 +10,7 @@ import unittest
 from ipaddress import ip_network
 from unittest import mock
 
-from tuxgate import engine, firewall, net, pd, switch, wan
+from tuxgate import engine, firewall, ids, net, pd, switch, wan
 
 FIXTURE = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-10.6.111.json')
 LIVE = net.live  # la vraie fonction : Base.setUp la remplace pendant les tests
@@ -169,6 +169,48 @@ class GeoIp(Base):
         for kw in bad:
             with self.subTest(**kw), self.assertRaises(engine.ERRORS):
                 self.filtering(**kw)
+
+
+class Ids(Base):
+    """The shape a real UniFi gateway sends for IDS/IPS."""
+
+    def ids(self, **conf):
+        self.u['services']['idsIps'] = dict(
+            {'enabled': True, 'mode': 'pcap-high', 'interfaces': ['br0', 'br20'], 'tor': False, 'alien': False,
+             'signatures': [{'category': 'MALWARE', 'action': 'alert'}]}, **conf)
+        return self.plan()
+
+    def test_passive_inspection(self):
+        plan = self.ids()
+        self.assertEqual(plan.ids, '--pcap=br0 --pcap=br20 --set vars.address-groups.HOME_NET='
+                                   '[192.168.1.1/24,192.168.20.1/24,192.168.30.1/24]')
+        self.assertIn('IDS (alerts only): br0, br20', plan.describe())
+        self.assertFalse([w for w in plan.warnings if 'IDS' in w])
+        self.assertIsNone(self.ids(enabled=False).ids)
+
+    def test_what_is_not_done_is_reported(self):
+        plan = self.ids(tor=True, alien=True, interfaces=['br0', 'br99'],
+                        signatures=[{'category': 'MALWARE', 'action': 'block'}])
+        for text in ('only reports', 'Tor address', 'reputation address', 'unknown interface br99'):
+            self.assertTrue(any(text in w for w in plan.warnings), text)
+        self.assertTrue(plan.ids.startswith('--pcap=br0 --set '))
+
+    def test_service_follows_the_settings(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env, calls = os.path.join(tmp.name, 'suricata.env'), []
+
+        def run(cmd, check=True, stdin=None):
+            calls.append(cmd[1])
+            return types.SimpleNamespace(returncode=0, stdout='', stderr='')
+
+        with mock.patch.object(net, 'run', run), mock.patch.object(ids.shutil, 'which', return_value='/x'):
+            for args in ('--pcap=br0', '--pcap=br0', None, None):
+                ids.apply(args, env, lambda m: None, engine.write)
+        self.assertEqual(calls, ['restart', 'is-active', 'stop'])
+        self.assertFalse(os.path.exists(env))
+        with mock.patch.object(ids.shutil, 'which', return_value=None):
+            self.assertIn('not installed', ids.apply('--pcap=br0', env, lambda m: None, engine.write)[0])
 
 
 class Rules(Base):

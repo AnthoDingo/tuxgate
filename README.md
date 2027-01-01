@@ -73,6 +73,12 @@ not ship, a CSV of `first address,last address,country code` lines such as DB-IP
 After replacing it, restart the tuxgate service. Without it, or with a setting other than blocking in both
 directions, the whole configuration is rejected.
 
+Intrusion detection: when IDS/IPS is enabled in UniFi, tuxgate runs Suricata on the chosen local networks, listening
+passively, as a UniFi gateway does in alert mode. Install it first (`apt install suricata suricata-update`, then
+`suricata-update` to fetch the rules, and again from time to time). Alerts go to `/var/log/suricata/`. **Nothing is
+blocked**: UniFi's blocking mode, its Tor and IP reputation block lists, suppressed signatures and the choice of rule
+categories are not applied (all the installed rules are used). Inspection costs CPU and memory.
+
 IPv6 on local networks: static addresses, and router advertisements (`ra-only` mode) sent by dnsmasq for the /64
 present on the interface, together with the IPv6 DNS servers of the DHCP server. That prefix may come from a prefix delegation (see below). tuxgate never removes an address it did not add
 itself. Turning IPv6
@@ -104,7 +110,7 @@ nothing is written and the failure is reported. `tuxgate restore` removes these 
 - **IPv6** beyond the above: DHCPv6, the router-advertisement modes other than `ra-only`, delegated prefixes
   other than a /64 per local network. Static IPv6 routes and IPv6 NAT (DNAT/SNAT to a single
   address, only for rules marked `v6only`) are applied; a gateway of the other IP family skips the route.
-- IDS/IPS, QoS, UPnP, mDNS relay, guest portal, filtering by application or domain.
+- Blocking by the IDS/IPS, QoS, UPnP, mDNS relay, guest portal, filtering by application or domain.
 - Guests have no Internet access as long as `[guest] authorized` is `none`.
 - Passwords and SSH accounts sent by UniFi are deliberately ignored.
 

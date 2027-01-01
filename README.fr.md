@@ -73,6 +73,13 @@ sous `/var/lib/tuxgate/geoip.csv` (contenu gzip accepté), ou indiquez `database
 `gw.conf`. Après l'avoir remplacée, redémarrez le service tuxgate. Sans elle, ou avec un réglage autre que le blocage
 dans les deux sens, toute la configuration est refusée.
 
+Détection d'intrusion : quand l'IDS/IPS est activé dans UniFi, tuxgate lance Suricata sur les réseaux locaux choisis, en
+écoute passive, comme une passerelle UniFi en mode alerte. Installez-le d'abord (`apt install suricata suricata-update`,
+puis `suricata-update` pour récupérer les règles, à relancer de temps en temps). Les alertes vont dans
+`/var/log/suricata/`. **Rien n'est bloqué** : le mode blocage d'UniFi, ses listes de blocage Tor et de réputation IP, les
+signatures ignorées et le choix des catégories de règles ne sont pas appliqués (toutes les règles installées servent).
+L'inspection consomme du processeur et de la mémoire.
+
 IPv6 sur les réseaux locaux : adresses statiques, et annonces de routeur (mode `ra-only`) émises par dnsmasq pour
 le /64 présent sur l'interface, avec les serveurs DNS IPv6 du serveur DHCP. Ce préfixe peut venir d'une délégation de préfixe (voir plus bas). tuxgate ne retire
 jamais une adresse qu'il n'a pas ajoutée lui-même.
@@ -107,8 +114,8 @@ n'est jamais modifié, et si networkd ne tourne pas ou ne gère pas le WAN, rien
   délégués autres qu'un /64 par réseau local. Les routes statiques IPv6 et le NAT IPv6
   (DNAT/SNAT vers une adresse unique, seulement pour les règles `v6only`) sont appliqués ; une passerelle de
   l'autre famille d'adresses fait omettre la route.
-- IPS, QoS, UPnP, relais mDNS, portail invité, filtrage par application,
-  domaine ou pays.
+- Le blocage par l'IDS/IPS, la QoS, l'UPnP, le relais mDNS, le portail invité, le filtrage par application ou par
+  domaine.
 - Les invités n'ont pas Internet tant que `[guest] authorized` vaut `none`.
 - Les mots de passe et comptes SSH envoyés par UniFi sont ignorés volontairement.
 

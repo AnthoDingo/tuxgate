@@ -1,5 +1,7 @@
 """Traduction d'une configuration réelle (UniFi Network 10.6.111), sans toucher au réseau."""
+import datetime
 import gzip
+import io
 import json
 import os
 import shutil
@@ -10,7 +12,7 @@ import unittest
 from ipaddress import ip_network
 from unittest import mock
 
-from tuxgate import engine, firewall, ids, net, pd, switch, wan
+from tuxgate import engine, firewall, geoip, ids, net, pd, switch, wan
 
 FIXTURE = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-10.6.111.json')
 LIVE = net.live  # la vraie fonction : Base.setUp la remplace pendant les tests
@@ -219,6 +221,61 @@ class Ids(Base):
         self.assertFalse(os.path.exists(env))
         with mock.patch.object(ids.shutil, 'which', return_value=None):
             self.assertIn('not installed', ids.apply('--pcap=br0', env, lambda m: None, engine.write)[0])
+
+
+class GeoIpDownload(unittest.TestCase):
+    DATA = gzip.compress(b'203.0.113.0,203.0.113.255,ZZ\n')
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = os.path.join(tmp.name, 'geoip.csv')
+        self.urls, self.published = [], {'2026-12': self.DATA}
+        p = mock.patch.object(geoip.urllib.request, 'urlopen', self.urlopen)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def urlopen(self, url, timeout=None):
+        self.urls.append(url)
+        month = url.split('lite-')[1][:7]
+        if month not in self.published:
+            raise OSError('404')
+        return io.BytesIO(self.published[month])
+
+    def update(self, countries=('ZZ',), day=datetime.date(2027, 1, 1)):
+        return geoip.update(self.path, list(countries), day)
+
+    def test_previous_month_then_the_new_one(self):
+        self.assertTrue(self.update())  # January is not published yet
+        self.assertEqual(self.urls, [geoip.URL % '2027-01', geoip.URL % '2026-12'])
+        self.assertFalse(self.update())
+        self.published['2027-01'] = self.DATA
+        self.assertTrue(self.update())
+        self.urls.clear()
+        self.assertFalse(self.update())
+        self.assertEqual(self.urls, [])  # nothing more to fetch this month
+
+    def test_a_bad_download_keeps_the_old_database(self):
+        self.update()
+        for bad in (self.DATA[:10], b'<html>', gzip.compress(b'192.0.2.0,192.0.2.1,AA\n')):
+            self.published['2027-01'] = bad
+            with self.subTest(bad=bad), self.assertRaises(geoip.Unavailable):
+                self.update()
+            with open(self.path, 'rb') as f:
+                self.assertEqual(f.read(), self.DATA)
+        self.assertEqual(sorted(os.listdir(os.path.dirname(self.path))), ['geoip.csv', 'geoip.csv.month'])
+
+    def test_unreachable(self):
+        self.published.clear()
+        with self.assertRaises(geoip.Unavailable):
+            self.update()
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_a_file_put_by_hand_is_never_replaced(self):
+        with open(self.path, 'w') as f:
+            f.write('mine')
+        self.assertFalse(self.update())
+        self.assertEqual(self.urls, [])
 
 
 class Rules(Base):
@@ -1088,6 +1145,17 @@ class EngineSafety(Base):
             self.e.tick()
             apply.assert_not_called()
 
+    def test_a_failed_download_is_retried_later(self):
+        raw = json.dumps(self.d)
+        with mock.patch.object(engine, 'Plan', side_effect=geoip.Unavailable('down')), \
+                mock.patch.object(self.e, 'received', return_value=raw), \
+                mock.patch.object(self.e, 'apply', wraps=self.e.apply) as apply:
+            for _ in range(3):
+                self.e.tick()
+            self.assertEqual(apply.call_count, 1)  # not on every pass
+            with mock.patch.object(engine.time, 'time', return_value=engine.time.time() + 601):
+                self.e.tick()
+            self.assertEqual(apply.call_count, 2)
 
 
 class WanFailover(Base):

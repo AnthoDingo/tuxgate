@@ -4,6 +4,7 @@ Principe : en cas de doute, fermer. Une règle DROP/REJECT/saut non traduisible 
 toute la configuration ; une règle d'autorisation non traduisible est omise avec un avertissement.
 """
 import ipaddress
+import os
 import re
 
 from . import geoip
@@ -431,6 +432,9 @@ class Firewall:
             out += ['  chain pbr_mark {', '    type filter hook prerouting priority mangle; policy accept;']
             out += ['    ' + x for x in marks] + ['  }']
         if countries:
+            # downloaded on first use, unless gw.conf names its own file
+            if getattr(self.cfg, 'geoip_download', False) and not os.path.exists(self.cfg.geoip_database):
+                geoip.update(self.cfg.geoip_database, countries['countries'])
             table = geoip.load(self.cfg.geoip_database, countries['countries'])
             out += geoip.render(table, countries['devs'], self.cfg.always_allow)
         return '\n'.join(out + ['}', ''])

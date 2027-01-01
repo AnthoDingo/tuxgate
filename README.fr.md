@@ -66,12 +66,15 @@ Un réglage de switch inconnu de tuxgate, un switch sans VLAN ou un port de swit
 toute la configuration. La Gateway Lite émulée n'a qu'un port LAN : le contrôleur ne lui envoie pas encore de switch.
 
 Filtrage par pays : les nouvelles connexions venant des pays bloqués dans UniFi, ou allant vers eux, sont rejetées sur
-le WAN avant toute autre règle, en IPv4 et en IPv6 ; les plages privées et `always_allow` sont exemptées. Il faut une
-base de pays que tuxgate ne fournit pas, un CSV de lignes `première adresse,dernière adresse,code pays` comme la base
-gratuite [IP to Country Lite](https://db-ip.com/db/download/ip-to-country-lite) de DB-IP (CC BY 4.0). Enregistrez-la
-sous `/var/lib/tuxgate/geoip.csv` (contenu gzip accepté), ou indiquez `database` dans une section `[geoip]` de
-`gw.conf`. Après l'avoir remplacée, redémarrez le service tuxgate. Sans elle, ou avec un réglage autre que le blocage
-dans les deux sens, toute la configuration est refusée.
+le WAN avant toute autre règle, en IPv4 et en IPv6 ; les plages privées et `always_allow` sont exemptées. Rien à
+préparer : à la première activation, tuxgate télécharge la base gratuite
+[IP to Country Lite](https://db-ip.com/db/download/ip-to-country-lite) (géolocalisation IP par DB-IP, CC BY 4.0), et
+`tuxgate-geoip.timer` installe chaque nouvelle édition mensuelle. La machine doit pouvoir joindre
+`download.db-ip.com`, que certains filtres DNS bloquent. Pour utiliser votre propre base (un CSV de lignes
+`première adresse,dernière adresse,code pays`, éventuellement compressé en gzip), indiquez `database` dans une section
+`[geoip]` de `gw.conf` et redémarrez le service après l'avoir remplacée. Sans base, ou avec un réglage autre que le
+blocage dans les deux sens, toute la configuration est refusée ; après un échec de téléchargement, elle est réessayée
+toutes les 10 minutes.
 
 Détection d'intrusion : quand l'IDS/IPS est activé dans UniFi, tuxgate lance Suricata sur les réseaux locaux choisis, en
 écoute passive, comme une passerelle UniFi en mode alerte. Rien à préparer : le paquet installe Suricata, télécharge les

@@ -11,7 +11,7 @@ import tempfile
 import time
 import urllib.parse
 
-from . import dns, firewall, ids, net, pbr, pd, vpn, wan
+from . import dns, firewall, geoip, ids, net, pbr, pd, vpn, wan
 
 KNOWN = {'interfaces', 'services', 'system', 'unifi', 'version', 'versionFormat', 'versionDetail', 'firewall/nat',
          'firewall/sets', 'firewall/filter', 'firewall/settings', 'routes/static', 'services/radius-profiles',
@@ -229,7 +229,8 @@ class Engine:
         except ERRORS as e:
             self.log('configuration REFUSÉE, rien n\'a été modifié : %r' % e if isinstance(e, KeyError)
                      else 'configuration REFUSÉE, rien n\'a été modifié : %s' % e)
-            self.status(result='refusée', error=str(e), rejected=digest)
+            retry = time.time() + 600 if isinstance(e, geoip.Unavailable) else None  # a download may work later
+            self.status(result='refusée', error=str(e), rejected=digest, retry_after=retry)
             return False
         for w in plan.warnings:
             self.log('avertissement : ' + w)
@@ -249,13 +250,14 @@ class Engine:
         if error is None:
             write(self.f('last-good.json'), raw)
             write(self.f('last-good.nft'), plan.nft)
-            self.status(result='appliquée', error=None, applied=digest, rejected=None, warnings=plan.warnings)
+            self.status(result='appliquée', error=None, applied=digest, rejected=None, retry_after=None,
+                        warnings=plan.warnings)
             self.log('configuration appliquée')
             return True
         self.log('ÉCHEC : %s' % error)
         if rollback:
             self.rollback()
-        self.status(result='annulée', error=error, rejected=digest)
+        self.status(result='annulée', error=error, rejected=digest, retry_after=None)
         return False
 
     def rollback(self):
@@ -328,7 +330,8 @@ class Engine:
         if first or self.pending:  # démarrage : d'abord ce qui marchait, la nouveauté ensuite
             if os.path.exists(self.f('last-good.json')) and not self.restore_good():
                 return
-        if raw and digest not in (st.get('rejected'), st.get('applied')):
+        retry = st.get('retry_after') and time.time() >= st['retry_after']
+        if raw and digest != st.get('applied') and (digest != st.get('rejected') or retry):
             self.apply(raw)
         else:
             self.refresh()

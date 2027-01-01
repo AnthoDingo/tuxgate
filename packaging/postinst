@@ -8,6 +8,7 @@ if [ "$1" = configure ]; then
         fi
         # Daily IDS rule updates; they only download while IDS/IPS is enabled in UniFi
         systemctl enable --now tuxgate-rules.timer || true
+        systemctl enable --now tuxgate-geoip.timer || true
         # The suricata package starts its own instance on eth0: tuxgate runs its own instead. Done once, and only
         # if the configuration was never edited, so that an existing Suricata setup is left alone.
         done_file=/var/lib/tuxgate/suricata.handled

@@ -1,0 +1,10 @@
+[Unit]
+Description=tuxgate: daily check for a new country database (published monthly)
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=2h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

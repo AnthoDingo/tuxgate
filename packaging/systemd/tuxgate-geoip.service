@@ -1,0 +1,9 @@
+[Unit]
+Description=tuxgate: update the country database (country filtering)
+Wants=network-online.target
+After=network-online.target tuxgate-apply.service
+ConditionPathExists=/etc/tuxgate/gw.conf
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/tuxgate update-geoip

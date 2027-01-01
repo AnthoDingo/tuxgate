@@ -12,7 +12,7 @@ import sys
 import threading
 import urllib.request
 
-from . import __version__, net
+from . import __version__, geoip, net
 from .config import CONF, Config, ConfigError
 from .engine import ERRORS, Engine, Plan, read_json, write
 
@@ -274,6 +274,18 @@ def cmd_install_server(a):
     sys.exit(code)
 
 
+def cmd_update_geoip(a):
+    """Refresh the downloaded country database, then reload it. Quiet when country filtering is not in use."""
+    cfg = Config()
+    raw = read_json(cfg.path_in_state('last-good.json'), {})
+    conf = ((raw.get('udapi') or {}).get('services') or {}).get('geoipFiltering') or {}
+    if not cfg.geoip_download or not conf.get('enabled'):
+        return
+    if geoip.update(cfg.geoip_database, conf.get('countryList') or []):
+        print('Country database updated')
+        net.run(['systemctl', 'try-restart', 'tuxgate-apply.service'], check=False)
+
+
 def main():
     p = argparse.ArgumentParser(prog='tuxgate', description='Linux piloté comme une passerelle UniFi')
     p.add_argument('--version', action='version', version=__version__)
@@ -294,6 +306,7 @@ def main():
     add('enable', cmd_enable, 'applique et passe en pilotage réel').add_argument('-y', '--yes', action='store_true')
     add('restore', cmd_restore, 'retire tout et revient en simulation').add_argument('-y', '--yes', action='store_true')
     add('status', cmd_status, 'état actuel')
+    add('update-geoip', cmd_update_geoip, 'update the country database (used by tuxgate-geoip.timer)')
     s = add('install-server', cmd_install_server, 'télécharge et installe UniFi OS Server')
     s.add_argument('--download-only', action='store_true')
     s.add_argument('-y', '--yes', action='store_true')

@@ -15,7 +15,7 @@ from . import dns, dnsfilter, firewall, geoip, ids, lan, net, pbr, pd, qos, vpn,
 
 KNOWN = {'interfaces', 'services', 'system', 'unifi', 'version', 'versionFormat', 'versionDetail', 'firewall/nat',
          'firewall/sets', 'firewall/filter', 'firewall/settings', 'routes/static', 'services/radius-profiles',
-         'firewall/pbr', 'routes/tables', 'qos', 'sla/monitors', 'sla/policies'} \
+         'firewall/pbr', 'routes/tables', 'qos', 'qos/ip', 'sla/monitors', 'sla/policies'} \
     | vpn.HANDLED
 # Services sans équivalent ici : signalés seulement s'ils sont activés dans UniFi
 UNMANAGED = {'arpInspection': 'inspection ARP'}

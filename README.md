@@ -106,8 +106,16 @@ and `avahi-daemon`, installed with the package (their own `miniupnpd` and `igmpp
 installation). UPnP keeps UniFi's secure mode and deny rules; ports are opened on the WAN only, and `miniupnpd` may refuse to open any if the WAN address is private (double NAT). A setting tuxgate does
 not understand, such as an mDNS service filter, leaves that service off with a warning.
 
+Internet provider: the name of each WAN's provider (with its AS number and city) is shown in UniFi. tuxgate asks
+`ipinfo.io` through that WAN, every six hours, so this service sees the public address of each line. To turn it off,
+add `lookup = no` under `[isp]` in `/etc/tuxgate/gw.conf` and restart `tuxgate-inform`.
+
+Speed test: UniFi's speed test runs `speedtest-cli` (Ookla's speedtest.net servers, installed with the package). It
+goes through the WAN it is asked for, so each line is measured separately.
+
 Smart Queues: the download and upload rates set in UniFi for a WAN are enforced with `htb` and `fq_codel`, which
 keeps latency low while the link is busy (download goes through an `ifb` device). Shaping costs CPU.
+Network 11.1.69 only sends the rates of the first WAN: the second one is not shaped.
 
 Client traffic: the controller receives how much each client downloads from and sends to the Internet (IPv4 only,
 counted by nftables; the counters restart when a new configuration is applied). In UniFi, "Traffic Identification"

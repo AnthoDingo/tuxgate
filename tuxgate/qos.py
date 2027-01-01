@@ -6,7 +6,7 @@ which the system still owns; `restore` removes them.
 """
 from . import net
 
-KEYS = {'enabled', 'connectivity'}
+KEYS = {'enabled', 'connectivity', 'defaultQoSIPQueue'}
 LINK_KEYS = {'interfaceID', 'downloadSpeed', 'uploadSpeed'}
 
 
@@ -20,8 +20,8 @@ def _rate(value):
 
 def wanted(udapi, ifmap, warnings):
     """-> {WAN device: [download, upload]} in kbit/s, None for a direction left alone."""
-    qos = udapi.get('qos') or {}
-    if (qos.get('fw') or {}).get('queues'):
+    qos = udapi.get('qos/ip') or udapi.get('qos') or {}  # Network 11 sends "qos/ip"
+    if qos.get('queues') or (qos.get('fw') or {}).get('queues'):
         warnings.append('QoS: traffic priority queues are not handled')
     conf = qos.get('global') or {}
     if not conf.get('enabled'):
@@ -30,7 +30,11 @@ def wanted(udapi, ifmap, warnings):
     try:
         if set(conf) - KEYS:
             raise ValueError('unknown settings: %s' % ', '.join(sorted(set(conf) - KEYS)))
-        for link in conf.get('connectivity') or []:
+        # the queue of the traffic no rule picks: the whole line, already shaped by the rates of the link
+        if set(conf.get('defaultQoSIPQueue') or {}) - (LINK_KEYS - {'interfaceID'}):
+            raise ValueError('unknown settings of the default queue')
+        links = conf.get('connectivity') or []
+        for link in [links] if isinstance(links, dict) else links:  # Network 11 sends one link on its own
             if set(link) - LINK_KEYS:
                 raise ValueError('unknown settings: %s' % ', '.join(sorted(set(link) - LINK_KEYS)))
             rates = [_rate(link.get('downloadSpeed')), _rate(link.get('uploadSpeed'))]

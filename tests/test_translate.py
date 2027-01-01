@@ -14,7 +14,7 @@ import unittest
 from ipaddress import ip_network
 from unittest import mock
 
-from tuxgate import categories, cli, engine, firewall, geoip, ids, lan, net, pd, ports, presence, qos, switch, traffic, wan, wanhealth, wanif
+from tuxgate import categories, cli, engine, firewall, geoip, ids, isp, lan, net, pd, ports, presence, qos, switch, traffic, wan, wanhealth, wanif
 from tuxgate import config as tg_config
 
 FIXTURE = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-10.6.111.json')
@@ -385,6 +385,18 @@ class SmartQueues(Base):
         self.assertIn('wan0 (down 800000, up 500000 kbit/s)', plan.describe())
         self.assertFalse([w for w in plan.warnings if 'qos' in w.lower()])
         self.assertEqual(self.qos({'interfaceID': 'eth1', 'downloadSpeed': 1000}, enabled=False).qos, {})
+
+    def test_section_of_network_11(self):
+        rates = {'downloadSpeed': 800000, 'uploadSpeed': 500000}
+        self.u['qos/ip'] = {'global': {'enabled': True, 'connectivity': dict(rates, interfaceID='eth1'),
+                                       'defaultQoSIPQueue': rates}, 'queues': []}
+        plan = self.plan()
+        self.assertEqual(plan.qos, {'wan0': [800000, 500000]})
+        self.assertFalse([w for w in plan.warnings if 'qos' in w.lower() or 'queue' in w.lower()])
+        self.u['qos/ip']['queues'] = [{'id': 'voice'}]
+        self.assertTrue(any('priority queues' in w for w in self.plan().warnings))
+        self.u['qos/ip']['global']['defaultQoSIPQueue'] = {'ceiling': 1}
+        self.assertEqual(self.plan().qos, {})
 
     def test_doubt_applies_nothing(self):
         for link in ({'interfaceID': 'eth1', 'downloadSpeed': '1; reboot'}, {'interfaceID': 'eth1', 'uploadSpeed': 0},
@@ -2330,6 +2342,118 @@ class SecondWanHealth(unittest.TestCase):
             self.assertEqual(wanhealth.probe('ens38', 'host.example')['latency'], 0.0)
         with mock.patch.object(wanhealth.subprocess, 'run', side_effect=OSError('no ping')):
             self.assertEqual(wanhealth.probe('ens38', '1.1.1.1')['latency'], 0.0)
+
+
+class InternetProvider(unittest.TestCase):
+    ANSWER = b'{"ip": "203.0.113.7", "city": "Lyon", "org": "AS3215 Orange S.A."}'
+
+    def test_answer_of_the_lookup_service(self):
+        self.assertEqual(isp.parse(self.ANSWER), {'isp_name': 'Orange S.A.', 'isp_organization': 'Orange S.A.',
+                                                  'asn': 3215, 'city': 'Lyon', 'address': '203.0.113.7'})
+        for bad in (b'', b'[]', b'{}', b'{"org": 3}', b'{"org": "AS3215 x", "ip": "nonsense"}'):
+            self.assertIsNone(isp.parse(bad), bad)
+
+    def test_each_wan_gets_its_own_provider(self):
+        ports = [{'name': 'LAN', 'type': 'lan', 'realif': 'ens1'}, {'name': 'WAN', 'type': 'wan', 'realif': 'ens2'},
+                 {'name': 'WAN2', 'type': 'wan', 'realif': 'ens3'}]
+        payload = {}
+        isp.add(payload, ports, lambda dev: {'isp_name': dev}, ['ens2.832', 'ens3'])
+        self.assertEqual(payload['geo_info'], {'WAN': {'isp_name': 'ens2.832'}, 'WAN2': {'isp_name': 'ens3'}})
+
+    def test_no_route_no_question_and_a_name_set_by_hand_stays(self):
+        ports = [{'name': 'WAN', 'type': 'wan', 'realif': 'ens2'}, {'name': 'WAN2', 'type': 'wan', 'realif': 'ens3'}]
+        payload, asked = {'geo_info': {'WAN': {'isp_name': 'mine'}}}, []
+        isp.add(payload, ports, lambda dev: asked.append(dev) or {'isp_name': 'found'}, ['ens2'])
+        self.assertEqual((asked, payload['geo_info']), (['ens2'], {'WAN': {'isp_name': 'mine'}}))
+
+    def test_answers_are_kept_and_failures_retried_later(self):
+        now, answers, asked = [0], [{'isp_name': 'a'}, None, {'isp_name': 'b'}], []
+        cache = isp.Providers(lambda dev: asked.append(dev) or answers.pop(0), lambda: now[0], lambda work: work())
+        cache('ens2')
+        self.assertEqual(cache('ens2'), {'isp_name': 'a'})
+        self.assertEqual(len(asked), 1)
+        now[0] = isp.EVERY
+        cache('ens2')  # fails: the previous answer stays
+        self.assertEqual(cache('ens2'), {'isp_name': 'a'})
+        now[0] += isp.RETRY
+        cache('ens2')
+        self.assertEqual((cache('ens2'), len(asked)), ({'isp_name': 'b'}, 3))
+
+    def test_speed_test_result_is_written_only_when_complete(self):
+        with tempfile.TemporaryDirectory() as d:
+            path, log, ran = os.path.join(d, 'speedtest.json'), [], []
+
+            def child(code, *steps):
+                def popen(cmd, **k):
+                    ran.append(cmd)
+                    return mock.Mock(stdout=[s + '\n' for s in steps], wait=lambda: code)
+                return popen
+            steps = ('{"server": {"sponsor": "ISP"}, "ping": 3}', '{"download": 9e8}', '{"upload": 1e8}')
+            progress = {}
+            result = isp.run_speedtest(path, log.append, 'ens3', 'eth5', progress, child(0, *steps))
+            self.assertEqual((result['upload'], progress['server']['sponsor'], ran[0][-1]), (1e8, 'ISP', 'ens3'))
+            for broken in (child(1), child(0, 'nonsense'), child(0, *steps[:2]), child(0, *steps[:2], '{"upload": 0}')):
+                self.assertIsNone(isp.run_speedtest(path, log.append, 'ens2', 'eth4', {}, broken))
+            self.assertEqual(isp.last_tested(path), 'eth5')
+            self.assertEqual(os.listdir(d), ['speedtest.json'])
+
+    def test_the_wan_asked_for_is_the_one_measured(self):
+        ports = [{'ifname': 'eth4', 'type': 'wan', 'realif': 'ens2'}, {'ifname': 'eth5', 'type': 'wan', 'realif': 'ens3'}]
+        routed = ['ens3', 'ens2.832']  # the default route prefers the second WAN
+        self.assertEqual(isp.target(ports, routed, 'eth4'), ('ens2.832', 'eth4'))
+        self.assertEqual(isp.target(ports, routed), ('ens3', 'eth5'))
+        self.assertEqual(isp.target(ports, [], 'eth4'), ('ens2', 'eth4'))
+        self.assertIsNone(isp.target(ports, [], None))
+        self.assertIsNone(isp.target(ports, routed, 'eth9'))
+
+    def test_the_controller_follows_a_test(self):
+        jobs, fail, current = [], [False], {}
+
+        def work(path, log, dev, wan, progress):
+            current['progress'] = progress
+            if fail[0]:
+                return None
+            progress.update(download=900e6, upload=100e6)
+            return {'download': 900e6, 'upload': 100e6, 'ping': 3.4}
+        test = isp.SpeedTest('nothing', lambda m: None, jobs.append, work)
+
+        def inform():
+            payload = {'speedtest-status': {'status_summary': 2}}
+            isp.describe(payload, test)
+            return payload['speedtest-status']
+        self.assertEqual(inform(), {'status_summary': 2})  # nothing known yet
+        test('ens2', 'eth4')
+        self.assertEqual((inform()['interface_name'], inform()['status_summary'], 'server' in inform()),
+                         ('eth4', 1, False))
+        test.progress.update(server={'sponsor': 'ISP', 'country': 'France', 'url': 'http://h:8080/speedtest/upload.php'},
+                             ping=12.3)
+        status = inform()
+        self.assertEqual((status['server']['provider'], status['server']['provider_url'], status['latency']),
+                         ('ISP', 'http://h:8080', 12))
+        self.assertNotIn('download-progress', status)
+        jobs.pop()()
+        first, second = inform(), inform()
+        self.assertEqual((first['status_summary'], first['download-progress'][0]['records'][0][1],
+                          'upload-progress' in first), (1, 90000, False))
+        self.assertEqual((second['status_summary'], second['upload-progress'][0]['records'][0][1], second['xput_upload']),
+                         (2, 10000, 100.0))
+        self.assertNotIn('download-progress', second)  # the window would drop the upload sample
+        test('ens2', 'eth4')
+        self.assertNotIn('download-progress', inform())  # the samples of the previous test are not replayed
+        fail[0] = True
+        jobs.pop()()
+        self.assertEqual(inform()['status_summary'], 3)
+
+    def test_one_speed_test_at_a_time(self):
+        jobs, done, log = [], [], []
+        test = isp.SpeedTest('nothing', log.append, jobs.append,
+                             lambda path, log, dev, wan, progress: done.append(wan) or {'ok': 1})
+        test('ens2', 'eth4')
+        test('ens3', 'eth5')
+        self.assertEqual((len(jobs), log, test.wan), (1, ['Speed test already running'], 'eth4'))
+        jobs[0]()
+        test('ens3', 'eth5')
+        self.assertEqual((len(jobs), done, test.wan), (2, ['eth4'], 'eth5'))
 
 
 class Imports(unittest.TestCase):

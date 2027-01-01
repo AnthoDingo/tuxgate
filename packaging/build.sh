@@ -24,7 +24,7 @@ Version: $V
 Architecture: all
 Maintainer: tuxgate <root@localhost>
 Installed-Size: $(du -sk "$R/usr" | cut -f1)
-Depends: debconf (>= 0.5) | debconf-2.0, python3 (>= 3.9), python3-psutil, python3-pycryptodome, nftables, iproute2, wireguard-tools, procps, dnsmasq-base, iputils-ping, conntrack, ca-certificates, systemd, suricata, suricata-update, miniupnpd-nftables, igmpproxy, avahi-daemon
+Depends: debconf (>= 0.5) | debconf-2.0, python3 (>= 3.9), python3-psutil, python3-pycryptodome, nftables, iproute2, wireguard-tools, procps, dnsmasq-base, iputils-ping, conntrack, ca-certificates, systemd, suricata, suricata-update, miniupnpd-nftables, igmpproxy, avahi-daemon, speedtest-cli
 Recommends: podman, slirp4netns, uidmap
 Section: net
 Priority: optional

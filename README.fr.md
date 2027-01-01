@@ -108,9 +108,18 @@ est privée (double NAT).
 Un réglage que tuxgate ne comprend pas, comme un filtre de services mDNS, laisse le service arrêté avec un
 avertissement.
 
+Fournisseur d'accès : le nom du fournisseur de chaque WAN (avec son numéro d'AS et la ville) est affiché dans UniFi.
+tuxgate interroge `ipinfo.io` à travers ce WAN, toutes les six heures : ce service voit donc l'adresse publique de
+chaque ligne. Pour le désactiver, ajoutez `lookup = no` sous `[isp]` dans `/etc/tuxgate/gw.conf` puis redémarrez
+`tuxgate-inform`.
+
+Test de débit : le test d'UniFi lance `speedtest-cli` (serveurs speedtest.net d'Ookla, installé avec le paquet). Il
+passe par le WAN demandé : chaque ligne est mesurée séparément.
+
 Smart Queues : les débits descendant et montant réglés dans UniFi pour un WAN sont imposés avec `htb` et `fq_codel`, ce
 qui garde une latence basse quand la ligne est chargée (le trafic descendant passe par une interface `ifb`). La mise en
-forme du trafic consomme du processeur.
+forme du trafic consomme du processeur. Network 11.1.69 n'envoie que les débits du premier WAN : le second n'est pas
+limité.
 
 Trafic des clients : le contrôleur reçoit ce que chaque client télécharge d'Internet et y envoie (IPv4 seulement,
 compté par nftables ; les compteurs repartent de zéro quand une nouvelle configuration est appliquée). Dans UniFi,

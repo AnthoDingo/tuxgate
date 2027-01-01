@@ -41,6 +41,7 @@ class Config:
                                     fallback=os.path.join(self.state_dir, 'emulator.conf'))
         self.geoip_database = cp.get('geoip', 'database', fallback=os.path.join(self.state_dir, 'geoip.csv'))
         self.geoip_download = not cp.has_option('geoip', 'database')
+        self.isp_lookup = cp.getboolean('isp', 'lookup', fallback=True)
         self.dnsmasq_reload = cp.get('general', 'dnsmasq_reload',
                                      fallback='systemctl restart tuxgate-dnsmasq.service')
         self.check_seconds = cp.getint('safety', 'check_seconds', fallback=20)

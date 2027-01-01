@@ -2236,10 +2236,18 @@ class SecondWanHealth(unittest.TestCase):
         self.assertNotIn('addresses', p['network_table'][0])
         self.add(p, {'latency': 6.8, 'loss': 0.0, 'gateway': None})  # the next inform: no duplicate
         self.assertEqual(p['network_table'][1]['addresses'], ['2001:db8:0:1::5/64'])
-        p = self.payload()
-        wanhealth.add(p, self.PORTS[:2] + [dict(self.PORTS[2], type='lan')], lambda *a: self.fail('measured'),
-                      lambda: 1, self.read6)
-        self.assertNotIn('ipv6', p['if_table'][1])  # only the WANs
+
+    def test_the_ipv6_address_of_a_lan_and_of_a_vlan_network_is_given_too(self):
+        p = {'uptime_stats': {'WAN': {}}, 'if_table': [{'name': 'eth0', 'ip': '192.168.10.1'}, {'name': 'eth4'}],
+             'network_table': [{'name': 'eth0', 'addresses': ['192.168.10.1/24']}, {'name': 'br0.20'}, {'name': 'br9'}]}
+        ports = [dict(self.PORTS[0], realif='br0')] + self.PORTS[1:]  # the LAN port is the bridge
+        read = {'br0': ['fd00:10::1/64'], 'br0.20': ['fd00:20::1/64']}
+        wanhealth.add(p, ports, lambda *a: self.fail('measured'), lambda: 1, lambda dev: read.get(dev, []))
+        self.assertEqual(p['if_table'][0]['ipv6'], ['fd00:10::1'])
+        self.assertNotIn('ipv6', p['if_table'][1])
+        self.assertEqual(p['network_table'][0]['addresses'], ['192.168.10.1/24', 'fd00:10::1/64'])  # after the IPv4
+        self.assertEqual(p['network_table'][1]['addresses'], ['fd00:20::1/64'])  # named after its own interface
+        self.assertNotIn('addresses', p['network_table'][2])  # no address, nothing added
 
     def test_only_the_stable_global_addresses_are_read(self):
         info = [{'local': '2001:db8:0:1::5', 'prefixlen': 64, 'scope': 'global', 'mngtmpaddr': True},

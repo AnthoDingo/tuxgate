@@ -245,7 +245,9 @@ Another firewall (ufw, Docker) stacks on top of this one and can break routing; 
 tuxgate, ufw and iptables-nft sit at the same hook and priority: all of them are evaluated and a drop or reject in
 any one wins, whatever the others accept. So `setup`, `plan`, `status` and the service name what they find (ufw,
 firewalld, iptables rules outside ufw), and `enable` refuses to start while ufw or firewalld is active: turn it off
-(`sudo ufw disable`), or pass `--allow-other-firewall` to accept the risk. tuxgate never changes them, and does not
+(`sudo ufw disable`), let tuxgate do it with `enable --disable-ufw` (ufw only; `tuxgate restore`, which removing
+the package runs too, turns it on again, and a configuration that fails to apply gives it back at once), or pass
+`--allow-other-firewall` to accept the risk. Apart from that option tuxgate never changes them, and it does not
 import their rules: a port opened by ufw is not carried over, so check that SSH is still reachable (`always_allow`).
 The `dnsmasq.service` of the distribution (full `dnsmasq` package) is disabled at installation if it was never
 configured; while it runs, it keeps the DNS and DHCP of tuxgate from starting, and `plan` and `status` report it.

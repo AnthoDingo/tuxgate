@@ -2858,7 +2858,8 @@ class Coexistence(unittest.TestCase):
 
     def test_enable_stops_before_touching_anything(self):
         plan = mock.Mock(dnsmasq='', describe=lambda: 'plan', validate=lambda d: None, nft='', links=[])
-        cfg = types.SimpleNamespace(state_dir='/x', ports={'eth0': 'lan0'}, lan='eth0')
+        cfg = types.SimpleNamespace(state_dir='/x', ports={'eth0': 'lan0'}, lan='eth0',
+                                    path_in_state=lambda n: '/x/' + n)
         found = [('ufw', True, 'ufw is active')]
         patches = [mock.patch.object(cli, 'Config', return_value=cfg), mock.patch.object(cli, 'log'),
                    mock.patch.object(cli, 'current_plan', return_value=('raw', plan)),
@@ -2870,15 +2871,98 @@ class Coexistence(unittest.TestCase):
         self.addCleanup(mock.patch.stopall)
         with mock.patch.object(cli, 'Engine') as engine_class:
             with self.assertRaises(SystemExit) as stop:
-                cli.cmd_enable(types.SimpleNamespace(yes=True, allow_other_firewall=False))
+                cli.cmd_enable(types.SimpleNamespace(yes=True, allow_other_firewall=False, disable_ufw=False))
             self.assertIn('ufw', str(stop.exception))
+            self.assertIn('--disable-ufw', str(stop.exception))  # the way out is named
             engine_class.assert_not_called()
             started[-2].assert_not_called()  # systemctl
             engine_class.return_value.apply.return_value = True
             with mock.patch.object(cli, 'set_lan_realif'), self.assertRaises(SystemExit) as done:
-                cli.cmd_enable(types.SimpleNamespace(yes=True, allow_other_firewall=True))  # accepted explicitly
+                cli.cmd_enable(types.SimpleNamespace(yes=True, allow_other_firewall=True,
+                                                     disable_ufw=False))  # accepted explicitly
             self.assertEqual(done.exception.code, 0)
             engine_class.return_value.apply.assert_called_once()
+
+    def ufw(self, applied=True, disable_fails=False, firewalld=False):
+        """`enable` and `restore` with a ufw that is active; -> path of the file that remembers it."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, 'ufw.json')
+        self.commands = []
+        plan = mock.Mock(dnsmasq='', describe=lambda: 'plan', validate=lambda d: None, nft='', links=[])
+        cfg = types.SimpleNamespace(state_dir=tmp.name, ports={'eth0': 'lan0'}, lan='eth0',
+                                    path_in_state=lambda n: os.path.join(tmp.name, n))
+        found = [('ufw', True, 'ufw is active')] + ([('firewalld', True, 'firewalld is active')] if firewalld else [])
+
+        def fake_run(cmd, check=True, stdin=None):
+            self.commands.append(cmd)
+            bad = disable_fails and cmd[:2] == ['ufw', 'disable']
+            return types.SimpleNamespace(returncode=1 if bad else 0, stdout='', stderr='nope' if bad else '')
+
+        patches = [mock.patch.object(cli, 'Config', return_value=cfg), mock.patch.object(cli, 'log'),
+                   mock.patch.object(cli, 'current_plan', return_value=('raw', plan)),
+                   mock.patch.object(cli, 'foreign_firewalls', return_value=[]),
+                   mock.patch.object(cli, 'resolver_conflict', return_value=None),
+                   mock.patch.object(coexist, 'detect', return_value=found),
+                   mock.patch.object(net, 'run', fake_run), mock.patch.object(cli, 'systemctl'),
+                   mock.patch.object(cli, 'set_mode'), mock.patch.object(cli, 'set_lan_realif'),
+                   mock.patch.object(cli, 'Engine')]
+        started = [p.start() for p in patches]
+        self.addCleanup(mock.patch.stopall)
+        started[-1].return_value.apply.return_value = applied
+        return path
+
+    def enable(self, **kw):
+        args = dict(yes=True, allow_other_firewall=False, disable_ufw=True)
+        args.update(kw)
+        with self.assertRaises(SystemExit) as done:
+            cli.cmd_enable(types.SimpleNamespace(**args))
+        return done.exception.code
+
+    def test_disable_ufw_turns_it_off_and_remembers(self):
+        path = self.ufw()
+        self.assertEqual(self.enable(), 0)
+        self.assertIn(['ufw', 'disable'], self.commands)
+        self.assertTrue(os.path.exists(path))  # what restore needs
+        self.assertNotIn(['ufw', '--force', 'enable'], self.commands)
+
+    def test_restore_turns_ufw_on_again_once(self):
+        path = self.ufw()
+        self.enable()
+        with mock.patch.object(cli, 'ask', return_value=True):
+            cli.cmd_restore(types.SimpleNamespace(yes=True))
+        self.assertEqual(self.commands.count(['ufw', '--force', 'enable']), 1)
+        self.assertFalse(os.path.exists(path))
+        with mock.patch.object(cli, 'ask', return_value=True):
+            cli.cmd_restore(types.SimpleNamespace(yes=True))  # a second restore has nothing to give back
+        self.assertEqual(self.commands.count(['ufw', '--force', 'enable']), 1)
+
+    def test_restore_leaves_ufw_alone_when_tuxgate_did_not_turn_it_off(self):
+        self.ufw()
+        with mock.patch.object(cli, 'ask', return_value=True):
+            cli.cmd_restore(types.SimpleNamespace(yes=True))
+        self.assertNotIn(['ufw', '--force', 'enable'], self.commands)
+
+    def test_a_configuration_that_fails_gives_ufw_back(self):
+        path = self.ufw(applied=False)
+        self.assertEqual(self.enable(), 1)
+        self.assertIn(['ufw', 'disable'], self.commands)
+        self.assertIn(['ufw', '--force', 'enable'], self.commands)
+        self.assertFalse(os.path.exists(path))
+
+    def test_nothing_is_applied_when_ufw_cannot_be_turned_off(self):
+        path = self.ufw(disable_fails=True)
+        code = self.enable()
+        self.assertIn('ufw disable failed', str(code))
+        self.assertFalse(os.path.exists(path))  # nothing to give back
+        cli.Engine.assert_not_called()
+
+    def test_disable_ufw_does_not_cover_firewalld(self):
+        self.ufw(firewalld=True)
+        code = self.enable()
+        self.assertIn('firewalld', str(code))
+        self.assertNotIn('ufw and', str(code))
+        self.assertNotIn(['ufw', 'disable'], self.commands)
 
 
 class IpsecTunnels(Base):

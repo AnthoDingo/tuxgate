@@ -263,14 +263,25 @@ def cmd_plan(a):
 def cmd_enable(a):
     cfg = Config()
     cmd_plan(argparse.Namespace(verbose=False))
-    stop = coexist.refusal(coexist.detect())
+    found = coexist.detect()
+    stop = coexist.refusal(found, ufw_handled=a.disable_ufw)
     if stop and not a.allow_other_firewall:
         sys.exit(stop)
     if not ask('Appliquer cette configuration au réseau de cette machine ?', a.yes):
         sys.exit(1)
     raw, plan = current_plan(cfg)
+    ufw_file = cfg.path_in_state('ufw.json')
+    turned_off = a.disable_ufw and coexist.ufw_active(found)
+    if turned_off:
+        failure = coexist.disable_ufw(ufw_file, log)
+        if failure:
+            sys.exit(failure)
     systemctl('stop', 'tuxgate-apply.service', check=False)
     ok = Engine(cfg, log).apply(raw)
+    if turned_off and not ok:  # nothing applied: the machine keeps the firewall it had
+        failure = coexist.restore_ufw(ufw_file, log)
+        if failure:
+            log('! ' + failure)
     if ok:
         set_mode('apply')
         systemctl('enable', '-q', *SERVICES)
@@ -287,6 +298,9 @@ def cmd_restore(a):
     systemctl('stop', 'tuxgate-apply.service', check=False)
     set_mode('dry-run')
     Engine(cfg, log).teardown()
+    failure = coexist.restore_ufw(cfg.path_in_state('ufw.json'), log)  # after the rules of tuxgate are gone
+    if failure:
+        log('! ' + failure)
     set_lan_realif(cfg, None)
     systemctl('restart', 'tuxgate-apply.service', 'tuxgate-inform.service', check=False)
 
@@ -406,6 +420,8 @@ def main():
     s.add_argument('-y', '--yes', action='store_true')
     s.add_argument('--allow-other-firewall', action='store_true',
                    help='enable even though ufw or firewalld is active (their rules stack on the UniFi ones)')
+    s.add_argument('--disable-ufw', action='store_true',
+                   help='turn ufw off (tuxgate restore turns it on again); its rules are not imported')
     add('restore', cmd_restore, 'retire tout et revient en simulation').add_argument('-y', '--yes', action='store_true')
     add('status', cmd_status, 'état actuel')
     add('update-geoip', cmd_update_geoip, 'update the country database and category lists (used by tuxgate-geoip.timer)')

@@ -11,7 +11,7 @@ import tempfile
 import time
 import urllib.parse
 
-from . import dns, dnsfilter, firewall, geoip, gwsettings, ids, lan, net, pbr, pd, qos, vpn, wan, wanif
+from . import dns, dnsfilter, firewall, geoip, gwsettings, ids, ipsec, lan, net, pbr, pd, qos, vpn, wan, wanif
 
 KNOWN = {'interfaces', 'services', 'system', 'unifi', 'version', 'versionFormat', 'versionDetail', 'firewall/nat',
          'firewall/sets', 'firewall/filter', 'firewall/settings', 'routes/static', 'services/radius-profiles',
@@ -51,6 +51,7 @@ class Plan:
         self.digest = hashlib.sha256(raw.encode()).hexdigest()
         udapi = json.loads(raw)['udapi']
         self.ifmap, self.links = net.wanted(udapi, cfg, self.warnings)
+        self.ipsec = [x for x in self.links if x['kind'] == 'vti']
         self.routes = net.wanted_routes(udapi, cfg, self.ifmap, self.warnings) + vpn.routes(self.links)
         self.warnings += vpn.unmanaged(udapi)
         self.wanif = wanif.wanted(udapi, cfg, self.ifmap, self.warnings)
@@ -108,6 +109,10 @@ class Plan:
     def validate(self, state_dir):
         if any(x['kind'] == 'wireguard' for x in self.links) and not shutil.which('wg'):
             raise net.NetError('"wg" not found: install wireguard-tools')
+        if self.ipsec and not shutil.which('swanctl'):  # the tunnels stay closed, the rest is applied
+            self.warnings.append('IPsec: "swanctl" not found (install strongswan-swanctl), tunnels ignored')
+            self.links = [x for x in self.links if x['kind'] != 'vti']
+            self.ipsec = []
         net.run(['nft', '-c', '-f', '-'], stdin=self.nft)
         try:
             self._test_dnsmasq(state_dir, self.dnsmasq)
@@ -140,6 +145,8 @@ class Plan:
         advertisements the WAN receives."""
         out = {'net/ipv4/conf/all/arp_ignore': '1', 'net/ipv4/conf/all/arp_announce': '2'}
         out.update(self.kernel)  # ARP cache and connection tracking timeouts chosen in UniFi
+        for x in self.ipsec:  # the IPsec policies are matched by the mark, not by the interface
+            out['net/ipv4/conf/%s/disable_policy' % x['name']] = '1'
         if not (any(x.get('addrs6') for x in self.links) or 'enable-ra' in (self.dnsmasq or '')):
             return out
         out['net/ipv6/conf/all/forwarding'] = '1'
@@ -160,6 +167,8 @@ class Plan:
             elif x['kind'] == 'wireguard':  # never the key: only the role, the port and the number of peers
                 what = 'WireGuard %s, %d peer(s)' % (('client' if x['client'] else 'server port %d' % x['port']),
                                                      x['peers'])
+            elif x['kind'] == 'vti':  # never the key nor the addresses: only the IKE version
+                what = 'IPsec tunnel (route based, IKEv%d)' % x['version']
             else:
                 what = 'pont de %s' % (', '.join(x['members']) or '(aucun port)')
             out.append('  %-12s %s %s' % (x['name'], what, ' '.join(x['addrs'] + x.get('addrs6', []))))
@@ -243,6 +252,7 @@ class Engine:
         try:
             failed = net.reconcile(plan.links, plan.routes, state, self.log, plan.policy, plan.sysctl)
             failed += wanif.apply(plan.wanif, state, self.log)  # before pd: it looks for the WAN's networkd file
+            failed += ipsec.apply(plan.ipsec, state, self.log, write)  # after the VTI links exist
             failed += pd.apply(plan.pd, state, self.log)
             failed += ids.apply(plan.ids, self.f('suricata.env'), self.log, write)
             failed += lan.apply(plan.lan, self.cfg.state_dir, self.log, write)
@@ -328,6 +338,7 @@ class Engine:
         net.teardown(state, self.log)  # also removes the failover routes
         pd.remove(state, self.log)
         wanif.remove(state, self.log)
+        ipsec.remove(state, self.log)
         gwsettings.remove_ntp(state, self.log)
         qos.apply({}, state, self.log)
         ids.apply(None, self.f('suricata.env'), self.log, write)

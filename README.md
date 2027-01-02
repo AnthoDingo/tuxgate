@@ -71,6 +71,17 @@ WireGuard VPNs become the interfaces `wgsrv<N>` (servers) and `wgclt<N>` (client
 command-line arguments. A VPN with invalid data is skipped and reported by `plan`, without blocking the rest.
 The `wireguard-tools` package is required.
 
+IPsec site-to-site tunnels (route based, UniFi "Site-to-Site VPN" with a remote gateway) become a VTI interface
+`vti<N>` plus a strongSwan connection (`swanctl`, package `strongswan-swanctl`). UniFi's own routes and firewall
+rules send the traffic of the other site through the interface. The pre-shared key goes to a file only root can
+read (`/etc/swanctl/conf.d/tuxgate.conf`), never to a command line. Only IKEv1 or IKEv2 with a pre-shared key
+and the following algorithms are accepted: AES-128/192/256, SHA-1/256/384/512, Diffie-Hellman groups 14 to 21.
+A tunnel that asks for anything else (3DES, MD5, group 2 or 5, aggressive mode, a key with odd characters, an
+IPv6 network, a hostname as remote address) is skipped and reported, and stays closed. strongSwan is told not to
+install routes itself (`install_routes = no`, file `/etc/strongswan.d/tuxgate.conf`): with `0.0.0.0/0` on both
+sides it would send everything into the tunnel. tuxgate starts `strongswan.service` when it is not running and
+stops it again only if it started it. Keys and marks of the interface are chosen by tuxgate, not UniFi's.
+
 Policy-based routing into a WireGuard client (UniFi "traffic routes") is applied: matching packets are marked
 by nftables and sent to a dedicated routing table. In strict mode a blackhole route blocks that traffic if the
 VPN goes down, instead of letting it leave unencrypted through the WAN. A rule that cannot be translated, or
@@ -208,8 +219,9 @@ nothing is written and the failure is reported. `tuxgate restore` removes these 
 ## What is not
 
 - **WAN**: the Internet addresses (DHCP, static, PPPoE) are still configured by the system. No load balancing.
-- **VPNs** other than WireGuard servers and clients: IPsec site-to-site, OpenVPN, WireGuard site-to-site and
-  Teleport (which goes through the Ubiquiti cloud). `plan` reports them when enabled. MSS clamping is not applied.
+- **VPNs** other than WireGuard servers and clients and IPsec site-to-site (route based, pre-shared key): OpenVPN,
+  policy-based IPsec, IPsec with certificates, WireGuard site-to-site and Teleport (which goes through the
+  Ubiquiti cloud). `plan` reports them when enabled. MSS clamping is not applied.
   Policy-based routing towards a second WAN (such as a 4G backup) and over IPv6 is not handled either.
 - **IPv6** beyond the above: DHCPv6, the router-advertisement modes other than `ra-only`, delegated prefixes
   other than a /64 per local network. Static IPv6 routes and IPv6 NAT (DNAT/SNAT to a single

@@ -15,7 +15,7 @@ import unittest
 from ipaddress import ip_network
 from unittest import mock
 
-from tuxgate import categories, cli, coexist, dnsfilter, engine, firewall, geoip, gwsettings, ids, isp, lan, net, pd, ports, presence, qos, safesearch, switch, traffic, wan, wanhealth, wanif
+from tuxgate import categories, cli, coexist, dnsfilter, engine, firewall, geoip, gwsettings, ids, ipsec, isp, lan, net, pd, ports, presence, qos, safesearch, switch, traffic, wan, wanhealth, wanif
 from tuxgate import config as tg_config
 
 FIXTURE = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-10.6.111.json')
@@ -1666,8 +1666,11 @@ class RecentController(unittest.TestCase):
     def test_it_translates_and_keeps_its_warnings(self):
         plan = self.plan()
         self.assertIn('table inet tuxgate', plan.nft)
-        for known in ('IPsec', 'Teleport', 'firewall/mangle'):
+        for known in ('Teleport', 'firewall/mangle'):
             self.assertTrue(any(known in w for w in plan.warnings), known)
+        self.assertFalse([w for w in plan.warnings if 'IPsec' in w])  # the tunnel of the fixture is applied
+        vti = next(x for x in plan.links if x['kind'] == 'vti')
+        self.assertEqual((vti['name'], vti['version'], vti['mtu'], vti['clamp']), ('vti64', 2, 1419, True))
         # host records without an address name the gateway itself
         self.assertFalse([w for w in plan.warnings if 'DNS record' in w])
         self.assertIn('interface-name=setup.ui.com,br0', plan.dnsmasq)
@@ -1750,9 +1753,9 @@ class RecentController(unittest.TestCase):
     def test_recent_route_format(self):
         plan = self.plan()
         self.assertEqual(plan.routes, [['-6', '2001:db8:6::/64', 'via', 'fe80::7e7:8fd8:22b:ab21', 'dev', 'br0',
-                                        'metric', '10']])
+                                        'metric', '10'], ['10.0.10.0/24', 'dev', 'vti64', 'metric', '30']])
         self.assertTrue(any('table 202' in w for w in plan.warnings))
-        self.assertTrue(any('vti64 is not managed' in w for w in plan.warnings))
+        self.assertFalse(any('vti64 is not managed' in w for w in plan.warnings))  # the IPsec tunnel manages it
 
     def test_country_filtering_needs_its_database(self):
         with self.assertRaisesRegex(ValueError, 'database cannot be read'):
@@ -2876,6 +2879,213 @@ class Coexistence(unittest.TestCase):
                 cli.cmd_enable(types.SimpleNamespace(yes=True, allow_other_firewall=True))  # accepted explicitly
             self.assertEqual(done.exception.code, 0)
             engine_class.return_value.apply.assert_called_once()
+
+
+class IpsecTunnels(Base):
+    """IPsec site to site: a VTI link and a strongSwan connection; refused when anything is doubtful."""
+    PSK = 'not-a-real-secret-42'
+
+    def setUp(self):
+        super().setUp()
+        self.u['interfaces'].append({
+            'identification': {'id': 'vti64', 'type': 'tunnel'}, 'status': {'enabled': True, 'mtu': 1419},
+            'tunnel': {'id': 64, 'mode': 'vti', 'localAddress': {'source': 'static', 'address': '203.0.113.2'},
+                       'interface': {'id': 'vti64'}, 'ikey': 1, 'okey': 1, 'remoteAddress': '198.51.100.7'}})
+        self.vpn = {'enabled': True, 'type': 'tunnel', 'ikeVersion': 'v2',
+                    'ikeCiphers': [{'encryption': 'aes256', 'hash': 'sha256', 'dhGroup': 14}],
+                    'espCiphers': [{'encryption': 'aes128', 'hash': 'sha1', 'dhGroup': 14}],
+                    'espLifetime': 3600, 'ikeLifetime': 28800, 'dpdAction': 'restart', 'dpdDelay': 30,
+                    'dpdTimeout': 120, 'fragmentation': 'yes', 'aggressiveMode': False, 'startupAction': 'start',
+                    'remoteSubnets': [], 'localSubnets': [], 'localAddress': {'source': 'interface', 'id': 'vti64'},
+                    'preSharedKey': self.PSK, 'localIdentifier': {'type': 'fqdn', 'value': 'home.example.org'}}
+        self.u['vpn/ipsec/site-to-site'] = [self.vpn]
+
+    def links(self):
+        warnings = []
+        return ipsec.wanted(self.u, warnings), warnings
+
+    def test_a_tunnel_becomes_a_vti_link_and_a_connection(self):
+        (link,), warnings = self.links()
+        self.assertEqual(warnings, [])
+        self.assertEqual((link['name'], link['local'], link['remote'], link['key'], link['mtu']),
+                         ('vti64', '203.0.113.2', '198.51.100.7', ipsec.KEY_BASE + 64, 1419))
+        text = ipsec.render([link])
+        for line in ('version = 2', 'local_addrs = 203.0.113.2', 'remote_addrs = 198.51.100.7',
+                     'proposals = aes256-sha256-modp2048', 'esp_proposals = aes128-sha1-modp2048',
+                     'local_ts = 0.0.0.0/0', 'remote_ts = 0.0.0.0/0', 'mark_in = 0x49500040',
+                     'mark_out = 0x49500040', 'id = @home.example.org', 'start_action = start',
+                     'dpd_action = restart', 'rekey_time = 28800s', 'secret = "%s"' % self.PSK):
+            self.assertIn(line, text)
+        self.assertNotIn('dpd_timeout', text)  # IKEv1 only
+
+    def test_plan_links_routes_and_kernel_settings(self):
+        self.u['routes/static'].append({'enabled': True, 'type': 'interface', 'destination': '10.99.0.0/24',
+                                        'distance': 30, 'interface': 'vti64'})  # the shape the controller sends
+        plan = self.plan()
+        self.assertEqual([x['name'] for x in plan.ipsec], ['vti64'])
+        self.assertIn(['10.99.0.0/24', 'dev', 'vti64', 'metric', '30'], plan.routes)
+        self.assertEqual(plan.sysctl['net/ipv4/conf/vti64/disable_policy'], '1')
+        self.assertIn('IPsec tunnel (route based, IKEv2)', plan.describe())
+        self.assertFalse([w for w in plan.warnings if 'non géré' in w and 'tunnel' in w])
+
+    def test_secrets_and_addresses_are_not_printed(self):
+        plan = self.plan()
+        text = plan.describe() + '\n'.join(plan.warnings)
+        for secret in (self.PSK, '198.51.100.7', '203.0.113.2'):
+            self.assertNotIn(secret, text)
+
+    def test_the_route_is_only_followed_when_the_tunnel_exists(self):
+        self.u['vpn/ipsec/site-to-site'] = []
+        self.u['routes/static'].append({'enabled': True, 'type': 'interface', 'destination': '10.99.0.0/24',
+                                        'distance': 30, 'interface': 'vti64'})
+        plan = self.plan()  # the interface is declared: the route follows it, no crash on the string form
+        self.assertEqual(plan.ipsec, [])
+        self.u['routes/static'][-1]['interface'] = 'vti99'
+        plan = self.plan()
+        self.assertTrue(any('vti99 is not managed' in w for w in plan.warnings))
+
+    def test_doubtful_tunnels_are_ignored_with_a_warning(self):
+        cases = {'weak cipher': lambda v: v['ikeCiphers'][0].update(encryption='3des'),
+                 'weak hash': lambda v: v['espCiphers'][0].update(hash='md5'),
+                 'weak group': lambda v: v['ikeCiphers'][0].update(dhGroup=2),
+                 'IKE without group': lambda v: v['ikeCiphers'][0].update(dhGroup=None),
+                 'no algorithm': lambda v: v.update(ikeCiphers=[]),
+                 'aggressive mode': lambda v: v.update(aggressiveMode=True),
+                 'IKE version': lambda v: v.update(ikeVersion='v3'),
+                 'no key': lambda v: v.pop('preSharedKey'),
+                 'short key': lambda v: v.update(preSharedKey='abc'),
+                 'quote in key': lambda v: v.update(preSharedKey='abcdefgh"}\n'),
+                 'backslash in key': lambda v: v.update(preSharedKey='abcdefgh\\x'),
+                 'newline in key': lambda v: v.update(preSharedKey='abcdefgh\nsecrets {'),
+                 'odd lifetime': lambda v: v.update(ikeLifetime='9'),
+                 'dead peer action': lambda v: v.update(dpdAction='reboot'),
+                 'identifier': lambda v: v.update(localIdentifier={'type': 'fqdn', 'value': 'a b; c'}),
+                 'IPv6 network': lambda v: v.update(remoteSubnets=['2001:db8::/32']),
+                 'policy based': lambda v: v.update(type='policy'),
+                 'other interface': lambda v: v['localAddress'].update(id='vti65')}
+        for why, change in cases.items():
+            self.setUp()
+            change(self.vpn)
+            links, warnings = self.links()
+            self.assertEqual(links, [], why)
+            self.assertEqual(len(warnings), 1, why)
+            self.assertTrue(warnings[0].startswith('IPsec vti'), why)
+            self.assertNotIn(self.PSK, warnings[0], why)
+
+    def test_bad_tunnel_addresses_are_ignored(self):
+        for change in (lambda t: t['localAddress'].update(address='::1'), lambda t: t.update(remoteAddress='vpn.example.org'),
+                       lambda t: t.update(remoteAddress='0.0.0.0'), lambda t: t['localAddress'].update(source='interface'),
+                       lambda t: t.update(mode='gre')):
+            self.setUp()
+            change(self.u['interfaces'][-1]['tunnel'])
+            self.assertEqual(self.links()[0], [])
+
+    def test_disabled_tunnels_and_interfaces_are_left_out(self):
+        self.vpn['enabled'] = False
+        self.assertEqual(self.links(), ([], []))
+        self.setUp()
+        self.u['interfaces'][-1]['status']['enabled'] = False
+        self.assertEqual(self.links(), ([], []))
+
+    def test_ikev1_and_subnets(self):
+        self.vpn.update(ikeVersion='v1', localSubnets=['192.168.1.0/24'], remoteSubnets=['10.99.0.0/24', '10.98.0.5/32'],
+                        remoteIdentifier={'type': 'ip', 'value': '198.51.100.7'})
+        (link,), _ = self.links()
+        text = ipsec.render([link])
+        for line in ('version = 1', 'dpd_timeout = 120s', 'local_ts = 192.168.1.0/24',
+                     'remote_ts = 10.99.0.0/24,10.98.0.5/32'):
+            self.assertIn(line, text)
+
+    def test_the_link_is_created_changed_and_brought_up(self):
+        (link,), _ = self.links()
+        calls = []
+        now = {}
+
+        def fake_run(cmd, check=True, stdin=None):
+            calls.append(cmd)
+            return types.SimpleNamespace(returncode=0, stdout='[]', stderr='')
+
+        def fake_live():
+            return dict(now, **{link['name']: {'mac': None, 'master': None, 'kind': 'vti', 'v4': [], 'v6': [],
+                                               'all4': [], 'all6': []}}) if calls else now
+
+        with mock.patch.object(net, 'run', fake_run), mock.patch.object(net, 'live', fake_live):
+            net.reconcile([link], [], {}, lambda m: None)
+            self.assertIn(['ip', 'link', 'add', 'vti64', 'type', 'vti', 'local', '203.0.113.2', 'remote',
+                           '198.51.100.7', 'key', str(ipsec.KEY_BASE + 64)], calls)
+            self.assertIn(['ip', 'link', 'set', 'vti64', 'mtu', '1419'], calls)
+            self.assertIn(['ip', 'link', 'set', 'vti64', 'up'], calls)
+            calls.clear()
+            now['vti64'] = {'mac': None, 'master': None, 'kind': 'vti', 'v4': [], 'v6': [], 'all4': [], 'all6': []}
+            net.reconcile([link], [], {'created': ['vti64']}, lambda m: None)
+            self.assertIn(['ip', 'link', 'set', 'vti64', 'type', 'vti', 'local', '203.0.113.2', 'remote',
+                           '198.51.100.7', 'key', str(ipsec.KEY_BASE + 64)], calls)
+            self.assertNotIn('add', [c[2] for c in calls if c[:2] == ['ip', 'link']])
+
+    def files(self, active=False):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, 'tuxgate.conf')
+        self.calls = []
+
+        def fake_run(cmd, check=True, stdin=None):
+            self.calls.append(cmd)
+            return types.SimpleNamespace(returncode=0 if active and cmd[1] == 'is-active' else int(cmd[1] == 'is-active'),
+                                         stdout='', stderr='')
+
+        self.settings = os.path.join(tmp.name, 'settings.conf')
+        for p in (mock.patch.object(ipsec, 'CONF', path), mock.patch.object(net, 'run', fake_run),
+                  mock.patch.object(ipsec, 'SETTINGS', self.settings)):
+            p.start()
+            self.addCleanup(p.stop)
+        return path
+
+    def test_the_file_of_strongswan_is_private_and_the_service_started_once(self):
+        path, state = self.files(), {}
+        (link,), _ = self.links()
+        old = os.umask(0o022)
+        self.addCleanup(os.umask, old)
+        self.assertEqual(ipsec.apply([link], state, lambda m: None, engine.write), [])
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)  # it holds the key
+        self.assertIn(['systemctl', 'start', ipsec.SERVICE], self.calls)
+        self.assertIn(['swanctl', '--load-all'], self.calls)
+        self.assertTrue(state['ipsec'] and state['ipsec_started'])
+        self.assertFalse([c for c in self.calls if self.PSK in ' '.join(c)])  # never on a command line
+        self.calls.clear()
+        self.assertEqual(ipsec.remove(state, lambda m: None), [])  # no tunnel any more
+        self.assertFalse(os.path.exists(path))
+        self.assertIn(['systemctl', 'stop', ipsec.SERVICE], self.calls)
+        self.assertFalse(state['ipsec'] or state['ipsec_started'])
+        self.assertFalse(os.path.exists(self.settings))  # given back with the tunnels
+
+    def test_strongswan_is_kept_from_routing_the_networks_of_the_tunnel(self):
+        path, state = self.files(), {}
+        (link,), _ = self.links()
+        ipsec.apply([link], state, lambda m: None, engine.write)
+        with open(self.settings) as f:
+            self.assertEqual(f.read().count('install_routes = no'), 2)  # charon-systemd and charon
+        self.assertNotIn(['systemctl', 'restart', ipsec.SERVICE], self.calls)  # it was not running yet
+
+    def test_a_service_that_was_running_is_restarted_once_and_never_stopped(self):
+        path, state = self.files(active=True), {}
+        (link,), _ = self.links()
+        ipsec.apply([link], state, lambda m: None, engine.write)
+        self.assertNotIn(['systemctl', 'start', ipsec.SERVICE], self.calls)
+        self.assertEqual(self.calls.count(['systemctl', 'restart', ipsec.SERVICE]), 1)  # to read the settings
+        ipsec.apply([link], state, lambda m: None, engine.write)
+        self.assertEqual(self.calls.count(['systemctl', 'restart', ipsec.SERVICE]), 1)  # nothing changed
+        ipsec.remove(state, lambda m: None)
+        self.assertNotIn(['systemctl', 'stop', ipsec.SERVICE], self.calls)
+        self.assertFalse(os.path.exists(path))
+
+    def test_without_swanctl_the_tunnels_stay_closed_and_the_rest_is_applied(self):
+        plan = self.plan()
+        with mock.patch.object(engine.shutil, 'which', side_effect=lambda x: '/bin/' + x if x == 'wg' else None), \
+                mock.patch.object(net, 'run'), mock.patch.object(engine.Plan, '_test_dnsmasq'):
+            plan.validate('/tmp')
+        self.assertEqual(plan.ipsec, [])
+        self.assertFalse([x for x in plan.links if x['kind'] == 'vti'])
+        self.assertTrue(any('swanctl' in w for w in plan.warnings))
 
 
 class Imports(unittest.TestCase):

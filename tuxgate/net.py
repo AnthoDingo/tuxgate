@@ -7,7 +7,7 @@ import ipaddress
 import json
 import subprocess
 
-from . import pbr, switch, vpn, wan
+from . import ipsec, pbr, switch, vpn, wan
 from .config import IFNAME
 
 ROUTE_PROTO = '99'
@@ -58,7 +58,7 @@ def wanted(udapi, cfg, warnings):
     """-> (ifmap, links) ; links = liste ordonnée de dictionnaires (VLAN avant les ponts)."""
     interfaces = udapi.get('interfaces') or []
     ifmap = IfMap(cfg.ports, interfaces)
-    for name in vpn.names(udapi):
+    for name in list(vpn.names(udapi)) + list(ipsec.names(udapi)):
         ifmap.names.setdefault(name, name)
     vlans, bridges, seen = [], [], set()
     wans = wan.uids(udapi, cfg)
@@ -130,10 +130,12 @@ def wanted(udapi, cfg, warnings):
                 except KeyError:
                     warnings.append('%s : membre %s inconnu, ignoré' % (uid, m.get('id')))
             bridges.append({'name': ifmap(uid), 'kind': 'bridge', 'members': members, 'addrs': v4, 'addrs6': v6})
+        elif kind == 'tunnel':  # the VTI interfaces of IPsec tunnels: see ipsec.wanted
+            continue
         else:
             warnings.append('%s : type d\'interface « %s » non géré' % (uid, kind))
     _check_switch_ports(switches, vlans, bridges, {cfg.ports.get(u.split('.')[0]) for u in wans | {cfg.wan}})
-    links = list(switches.values()) + vlans + bridges + vpn.wanted(udapi, warnings)
+    links = list(switches.values()) + vlans + bridges + vpn.wanted(udapi, warnings) + ipsec.wanted(udapi, warnings)
     for link in links:
         if link['name'] in seen or link['name'] in cfg.ports.values():
             raise NetError('nom d\'interface en double : %s' % link['name'])
@@ -197,7 +199,13 @@ def wanted_routes(udapi, cfg, ifmap, warnings):
         elif kind == 'blackhole':
             out.append(fam + ['blackhole', str(dest), 'metric', metric])
         elif kind == 'interface' and r.get('interface'):
-            out.append(fam + [str(dest), 'dev', ifmap(str(r['interface'].get('id'))), 'metric', metric])
+            # the interface is a name (tunnels) or an object with an id
+            uid = r['interface'].get('id') if isinstance(r['interface'], dict) else r['interface']
+            try:
+                out.append(fam + [str(dest), 'dev', ifmap(str(uid)), 'metric', metric])
+            except KeyError:
+                warnings.append('route %s: interface %s is not managed by tuxgate, route skipped'
+                                % (dest, str(uid)[:20]))
         else:
             warnings.append('route %s : type « %s » non géré' % (dest, kind))
     return out
@@ -344,6 +352,9 @@ def reconcile(links, routes, state, log, policy=None, sysctl=None):
                 run(['ip', 'link', 'add', 'link', link['parent'], 'name', name, 'type', 'vlan', 'id', str(link['vid'])])
             elif link['kind'] == 'wireguard':
                 run(['ip', 'link', 'add', name, 'type', 'wireguard'])
+            elif link['kind'] == 'vti':
+                run(['ip', 'link', 'add', name, 'type', 'vti', 'local', link['local'], 'remote', link['remote'],
+                     'key', str(link['key'])])
             elif link['kind'] == 'switch':  # no default VLAN: a new port forwards nothing until set_vlans
                 run(['ip', 'link', 'add', name] + address + ['type', 'bridge', 'stp_state', '0', 'forward_delay', '0',
                      'vlan_filtering', '1', 'vlan_default_pvid', '0'])
@@ -351,6 +362,11 @@ def reconcile(links, routes, state, log, policy=None, sysctl=None):
                 run(['ip', 'link', 'add', name] + address + ['type', 'bridge', 'stp_state', '0', 'forward_delay', '0'])
             if name not in created:
                 created.append(name)
+        if link['kind'] == 'vti':  # a change of addresses or key needs no new interface
+            if name in now:
+                run(['ip', 'link', 'set', name, 'type', 'vti', 'local', link['local'], 'remote', link['remote'],
+                     'key', str(link['key'])])
+            run(['ip', 'link', 'set', name, 'mtu', str(link['mtu'])])
         if link['kind'] == 'wireguard':
             # syncconf only touches what changes: established tunnels are not cut
             res = run(['wg', 'syncconf', name, '/dev/stdin'], check=False, stdin=link['conf'])

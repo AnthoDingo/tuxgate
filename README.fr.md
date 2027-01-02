@@ -68,6 +68,18 @@ Les VPN WireGuard deviennent les interfaces `wgsrv<N>` (serveurs) et `wgclt<N>` 
 passent jamais en argument de commande. Un VPN aux données invalides est ignoré, signalé par `plan`, sans
 bloquer le reste. Le paquet `wireguard-tools` est requis.
 
+Les tunnels IPsec site à site (basés sur les routes, « Site-to-Site VPN » d'UniFi avec une passerelle distante)
+deviennent une interface VTI `vti<N>` et une connexion strongSwan (`swanctl`, paquet `strongswan-swanctl`). Les
+routes et les règles de pare-feu d'UniFi envoient le trafic de l'autre site dans l'interface. La clé pré-partagée
+va dans un fichier lisible par root seul (`/etc/swanctl/conf.d/tuxgate.conf`), jamais dans une ligne de commande.
+Seuls IKEv1 ou IKEv2 avec clé pré-partagée et ces algorithmes sont acceptés : AES-128/192/256, SHA-1/256/384/512,
+groupes Diffie-Hellman 14 à 21. Un tunnel qui demande autre chose (3DES, MD5, groupe 2 ou 5, mode agressif, clé aux
+caractères inhabituels, réseau IPv6, nom d'hôte comme adresse distante) est ignoré et signalé : il reste fermé.
+On dit à strongSwan de ne pas installer de routes lui-même (`install_routes = no`, fichier
+`/etc/strongswan.d/tuxgate.conf`) : avec `0.0.0.0/0` des deux côtés, il enverrait tout dans le tunnel. tuxgate
+démarre `strongswan.service` s'il ne tourne pas, et ne l'arrête que s'il l'a démarré. Les clés et les marques de
+l'interface sont choisies par tuxgate, pas celles d'UniFi.
+
 Le routage par politique vers un client WireGuard (les « routes de trafic » d'UniFi) est appliqué : les paquets
 concernés sont marqués par nftables puis envoyés vers une table de routage dédiée. En mode strict, une route
 « trou noir » bloque ce trafic si le VPN tombe, au lieu de le laisser sortir en clair par le WAN. Une règle
@@ -224,7 +236,8 @@ n'est jamais modifié, et si networkd ne tourne pas ou ne gère pas le WAN, rien
 ## Ce qui ne l'est pas
 
 - **WAN** : l'adresse Internet (DHCP, fixe, PPPoE) reste réglée par le système. Pas de répartition de charge.
-- **VPN** autres que les serveurs et clients WireGuard : IPsec site à site, OpenVPN, WireGuard site à site et
+- **VPN** autres que les serveurs et clients WireGuard et l'IPsec site à site (basé sur les routes, clé
+  pré-partagée) : OpenVPN, IPsec basé sur les politiques, IPsec à certificats, WireGuard site à site et
   Teleport (qui passe par le cloud Ubiquiti). `plan` les signale s'ils sont activés. Le clamp MSS n'est pas appliqué.
   Le routage par politique vers un second WAN (une 4G de secours, par exemple) et en IPv6 n'est pas géré non plus.
 - **IPv6** au-delà de ce qui précède : DHCPv6, les modes d'annonce de routeur autres que `ra-only`, les préfixes

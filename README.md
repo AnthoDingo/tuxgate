@@ -219,7 +219,12 @@ UniFi shows a configuration as applied even if this machine rejected it: `tuxgat
 - The last valid firewall is loaded at boot, before the network comes up.
 - Uninstalling the package restores the network to its original state.
 
-Another firewall (ufw, Docker) stacks on top of this one and can break routing; `plan` reports it.
+Another firewall (ufw, Docker) stacks on top of this one and can break routing; `plan` reports it. The chains of
+tuxgate, ufw and iptables-nft sit at the same hook and priority: all of them are evaluated and a drop or reject in
+any one wins, whatever the others accept. So `setup`, `plan`, `status` and the service name what they find (ufw,
+firewalld, iptables rules outside ufw), and `enable` refuses to start while ufw or firewalld is active: turn it off
+(`sudo ufw disable`), or pass `--allow-other-firewall` to accept the risk. tuxgate never changes them, and does not
+import their rules: a port opened by ufw is not carried over, so check that SSH is still reachable (`always_allow`).
 The `dnsmasq.service` of the distribution (full `dnsmasq` package) is disabled at installation if it was never
 configured; while it runs, it keeps the DNS and DHCP of tuxgate from starting, and `plan` and `status` report it.
 The LAN must not also be configured by NetworkManager.

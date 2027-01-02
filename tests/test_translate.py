@@ -15,7 +15,7 @@ import unittest
 from ipaddress import ip_network
 from unittest import mock
 
-from tuxgate import categories, cli, engine, firewall, geoip, gwsettings, ids, isp, lan, net, pd, ports, presence, qos, switch, traffic, wan, wanhealth, wanif
+from tuxgate import categories, cli, coexist, engine, firewall, geoip, gwsettings, ids, isp, lan, net, pd, ports, presence, qos, switch, traffic, wan, wanhealth, wanif
 from tuxgate import config as tg_config
 
 FIXTURE = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-10.6.111.json')
@@ -1498,6 +1498,7 @@ class Setup(unittest.TestCase):
         patches = [mock.patch.object(cli, 'CONF', self.conf), mock.patch.object(tg_config, 'CONF', self.conf),
                    mock.patch.object(net, 'live', return_value=self.LIVE_IFACES),
                    mock.patch.object(cli, 'systemctl'), mock.patch.object(cli.os, 'makedirs'),
+                   mock.patch.object(coexist, 'detect', return_value=[]),
                    mock.patch.object(cli, 'write', side_effect=lambda p, t, *a, **k: self.files.update({p: t}))]
         for p in patches:
             p.start()
@@ -2696,6 +2697,74 @@ class InternetProvider(unittest.TestCase):
         jobs[0]()
         test('ens3', 'eth5')
         self.assertEqual((len(jobs), done, test.wan), (2, ['eth4'], 'eth5'))
+
+
+UFW_ACTIVE = 'Status: active\n\nTo                         Action      From\n--                         ------      ----\n22/tcp                     ALLOW       Anywhere\n'
+IPTABLES_SAVE = ('*filter\n:INPUT DROP [0:0]\n:FORWARD DROP [0:0]\n:ufw-user-input - [0:0]\n'
+                 '-A INPUT -j ufw-user-input\n-A ufw-user-input -p tcp --dport 22 -j ACCEPT\n'
+                 '-A INPUT -p tcp --dport 8080 -j ACCEPT\n-A DOCKER-USER -j RETURN\nCOMMIT\n')
+
+
+class Coexistence(unittest.TestCase):
+    """ufw, firewalld and iptables rules beside the UniFi firewall: detected, and `enable` refuses the ones that
+    change what the rules mean. Outputs are fixtures, nothing is read from the machine."""
+
+    def detect(self, ufw=None, firewalld=None, iptables=None, ip6tables=None):
+        outputs = {'ufw': ufw, 'systemctl': firewalld, 'iptables-save': iptables, 'ip6tables-save': ip6tables}
+
+        def fake_run(cmd, check=True, stdin=None):
+            out = outputs[cmd[0]]
+            if out is None:
+                raise FileNotFoundError(cmd[0])  # the command is not installed
+            return types.SimpleNamespace(returncode=0 if out[0] else 3, stdout=out[1], stderr='')
+
+        with mock.patch.object(net, 'run', fake_run):
+            return coexist.detect()
+
+    def test_nothing_else_on_the_machine(self):
+        self.assertEqual(self.detect(), [])
+        self.assertEqual(self.detect(ufw=(True, 'Status: inactive\n'), firewalld=(False, 'inactive\n'),
+                                     iptables=(True, '*filter\n:INPUT ACCEPT [0:0]\nCOMMIT\n')), [])
+
+    def test_ufw_and_firewalld_are_found_and_refused(self):
+        found = self.detect(ufw=(True, UFW_ACTIVE), firewalld=(True, 'active\n'))
+        self.assertEqual([(k, refused) for k, refused, _ in found], [('ufw', True), ('firewalld', True)])
+        message = coexist.refusal(found)
+        self.assertIn('ufw and firewalld', message)
+        self.assertIn('sudo ufw disable', message)
+        self.assertIn('--allow-other-firewall', message)
+
+    def test_iptables_rules_are_reported_but_do_not_stop_enable(self):
+        found = self.detect(iptables=(True, IPTABLES_SAVE), ip6tables=(True, '*filter\n-A INPUT -j DROP\nCOMMIT\n'))
+        self.assertEqual(len(found), 1)
+        kind, refused, message = found[0]
+        self.assertEqual((kind, refused), ('iptables', False))
+        self.assertIn('3 iptables rule(s)', message)  # the ufw-* chain is not counted: ufw reports itself
+        self.assertIsNone(coexist.refusal(found))
+
+    def test_enable_stops_before_touching_anything(self):
+        plan = mock.Mock(dnsmasq='', describe=lambda: 'plan', validate=lambda d: None, nft='', links=[])
+        cfg = types.SimpleNamespace(state_dir='/x', ports={'eth0': 'lan0'}, lan='eth0')
+        found = [('ufw', True, 'ufw is active')]
+        patches = [mock.patch.object(cli, 'Config', return_value=cfg), mock.patch.object(cli, 'log'),
+                   mock.patch.object(cli, 'current_plan', return_value=('raw', plan)),
+                   mock.patch.object(cli, 'foreign_firewalls', return_value=[]),
+                   mock.patch.object(cli, 'resolver_conflict', return_value=None),
+                   mock.patch.object(coexist, 'detect', return_value=found),
+                   mock.patch.object(cli, 'systemctl'), mock.patch.object(cli, 'set_mode')]
+        started = [p.start() for p in patches]
+        self.addCleanup(mock.patch.stopall)
+        with mock.patch.object(cli, 'Engine') as engine_class:
+            with self.assertRaises(SystemExit) as stop:
+                cli.cmd_enable(types.SimpleNamespace(yes=True, allow_other_firewall=False))
+            self.assertIn('ufw', str(stop.exception))
+            engine_class.assert_not_called()
+            started[-2].assert_not_called()  # systemctl
+            engine_class.return_value.apply.return_value = True
+            with mock.patch.object(cli, 'set_lan_realif'), self.assertRaises(SystemExit) as done:
+                cli.cmd_enable(types.SimpleNamespace(yes=True, allow_other_firewall=True))  # accepted explicitly
+            self.assertEqual(done.exception.code, 0)
+            engine_class.return_value.apply.assert_called_once()
 
 
 class Imports(unittest.TestCase):

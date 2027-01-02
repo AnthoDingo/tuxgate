@@ -233,7 +233,13 @@ UniFi affiche une configuration comme appliquée même si cette machine l'a refu
 - Le dernier pare-feu valide est chargé au démarrage avant le réseau.
 - Désinstaller le paquet rend au réseau son état d'origine.
 
-Un autre pare-feu (ufw, Docker) s'ajoute à celui-ci et peut couper le routage ; `plan` le signale.
+Un autre pare-feu (ufw, Docker) s'ajoute à celui-ci et peut couper le routage ; `plan` le signale. Les chaînes de
+tuxgate, d'ufw et d'iptables-nft sont au même hook et à la même priorité : toutes sont évaluées et un drop ou un
+reject de l'une l'emporte, quoi que les autres acceptent. Aussi `setup`, `plan`, `status` et le service nomment ce
+qu'ils trouvent (ufw, firewalld, règles iptables hors ufw), et `enable` refuse de démarrer tant qu'ufw ou firewalld
+est actif : désactivez-le (`sudo ufw disable`), ou passez `--allow-other-firewall` pour accepter le risque. tuxgate
+ne les modifie jamais et n'importe pas leurs règles : un port ouvert par ufw n'est pas repris, vérifiez donc que SSH
+reste joignable (`always_allow`).
 Le `dnsmasq.service` de la distribution (paquet `dnsmasq` complet) est désactivé à l'installation s'il n'a jamais
 été configuré ; tant qu'il tourne, il empêche le DNS et le DHCP de tuxgate de démarrer, et `plan` et `status` le
 signalent.

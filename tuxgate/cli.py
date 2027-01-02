@@ -12,7 +12,7 @@ import sys
 import threading
 import urllib.request
 
-from . import __version__, categories, geoip, net
+from . import __version__, categories, coexist, geoip, net
 from .config import CONF, Config, ConfigError
 from .engine import ERRORS, Engine, Plan, read_json, write
 
@@ -202,6 +202,7 @@ dhcp_lease_format = dnsmasq
     write(cfg.path_in_state('inform.env'), 'UNIFI_ADOPT_URL=%s\n' % url)
     systemctl('enable', *SERVICES)
     systemctl('restart', 'tuxgate-apply.service', 'tuxgate-inform.service')
+    report_coexistence()
     log('''
 Configuré en mode simulation : rien n'est modifié sur le réseau.
   1. Dans UniFi Network > Devices, adoptez la « Gateway Lite » (elle apparaît en moins d'une minute)
@@ -227,6 +228,14 @@ def foreign_firewalls():
             and c['chain']['table'] != 'tuxgate']
 
 
+def report_coexistence():
+    """Name the other firewall managers found on this machine. -> what was found."""
+    found = coexist.detect()
+    for _, refused, message in found:
+        log('! %s%s' % (message, ' (enable refuses it)' if refused else ''))
+    return found
+
+
 def resolver_conflict():
     """The distribution's dnsmasq listens on every address and keeps tuxgate's DNS and DHCP from starting."""
     if net.run(['systemctl', 'is-active', '--quiet', 'dnsmasq.service'], check=False).returncode:
@@ -248,11 +257,15 @@ def cmd_plan(a):
     conflict = resolver_conflict()
     if conflict and plan.dnsmasq:
         log('! ' + conflict)
+    report_coexistence()
 
 
 def cmd_enable(a):
     cfg = Config()
     cmd_plan(argparse.Namespace(verbose=False))
+    stop = coexist.refusal(coexist.detect())
+    if stop and not a.allow_other_firewall:
+        sys.exit(stop)
     if not ask('Appliquer cette configuration au réseau de cette machine ?', a.yes):
         sys.exit(1)
     raw, plan = current_plan(cfg)
@@ -294,11 +307,14 @@ def cmd_status(a):
     conflict = resolver_conflict()
     if conflict and cfg.mode == 'apply':
         log('  ! ' + conflict)
+    for _, _, message in coexist.detect():
+        log('  ! ' + message)
 
 
 def cmd_run(a):
     cfg = Config()
     engine, stop = Engine(cfg, log), threading.Event()
+    report_coexistence()  # once at start: the service keeps running whatever it finds
     for s in (signal.SIGTERM, signal.SIGINT):
         signal.signal(s, lambda *_: stop.set())
     first = True
@@ -384,7 +400,10 @@ def main():
     s.add_argument('-y', '--yes', action='store_true')
     s = add('plan', cmd_plan, 'montre ce qui serait appliqué')
     s.add_argument('-v', '--verbose', action='store_true')
-    add('enable', cmd_enable, 'applique et passe en pilotage réel').add_argument('-y', '--yes', action='store_true')
+    s = add('enable', cmd_enable, 'applique et passe en pilotage réel')
+    s.add_argument('-y', '--yes', action='store_true')
+    s.add_argument('--allow-other-firewall', action='store_true',
+                   help='enable even though ufw or firewalld is active (their rules stack on the UniFi ones)')
     add('restore', cmd_restore, 'retire tout et revient en simulation').add_argument('-y', '--yes', action='store_true')
     add('status', cmd_status, 'état actuel')
     add('update-geoip', cmd_update_geoip, 'update the country database and category lists (used by tuxgate-geoip.timer)')

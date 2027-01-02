@@ -180,7 +180,14 @@ diffèrent de ceux d'UniFi. Une sonde réussit quand un ping ou une requête DNS
 Verification Server » d'UniFi (réglages de la gateway, Advanced) est l'hôte interrogé par ping : un serveur choisi
 là est le seul utilisé, alors que celui par défaut, `ping.ui.com`, est doublé par `1.1.1.1`. « DNS Verification »
 donne les serveurs DNS et le domaine des requêtes, envoyées par chaque WAN ; les contrôleurs qui annoncent l'ancien
-format de firmware (la Gateway Fiber émulée annonce 6.0.19) ne l'envoient pas. La Gateway Lite émulée n'a qu'un port WAN : un contrôleur ne lui envoie pas de second
+format de firmware (la Gateway Fiber émulée annonce 6.0.19) ne l'envoient pas. Les autres réglages de la gateway
+(Advanced) ne sont appliqués que s'ils diffèrent des valeurs par défaut d'UniFi, si bien qu'une machine garde ses
+propres réglages tant qu'aucune valeur n'est choisie : « ARP Cache Timeout » (`base_reachable_time_ms` des réseaux
+et des WAN), « Auto Firewall State Timeouts » décoché (les réglages `nf_conntrack_*timeout*` du noyau) et les
+serveurs NTP (un fichier drop-in de `systemd-timesyncd`, qui doit être le service de l'heure). Revenir à la valeur
+par défaut rend sa valeur d'origine au noyau et retire le fichier drop-in. Le MSS Clamping et les modules de suivi
+de connexions ne sont pas appliqués : un contrôleur qui annonce 6.0.19 n'envoie pas la valeur du MSS, et les modules
+restent à la main du noyau. La Gateway Lite émulée n'a qu'un port WAN : un contrôleur ne lui envoie pas de second
 WAN. `tuxgate setup --wan2 <interface>` présente à la place une Gateway Fiber (UXG-Fiber) : le WAN1 est `eth4`, le WAN2
 `eth5` (`[general] wan` et `wan2`, ainsi que `[ports]`, sont écrits pour vous ; une installation faite quand le WAN2
 était `eth6` doit relancer `tuxgate setup`). UniFi Network 11.1.69 l'adopte, puis configure `eth5` comme second WAN.

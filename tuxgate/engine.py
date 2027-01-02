@@ -11,7 +11,7 @@ import tempfile
 import time
 import urllib.parse
 
-from . import dns, dnsfilter, firewall, geoip, ids, lan, net, pbr, pd, qos, vpn, wan, wanif
+from . import dns, dnsfilter, firewall, geoip, gwsettings, ids, lan, net, pbr, pd, qos, vpn, wan, wanif
 
 KNOWN = {'interfaces', 'services', 'system', 'unifi', 'version', 'versionFormat', 'versionDetail', 'firewall/nat',
          'firewall/sets', 'firewall/filter', 'firewall/settings', 'routes/static', 'services/radius-profiles',
@@ -100,6 +100,9 @@ class Plan:
         self.links = self.links + [{'name': w['dev'], 'kind': 'vlan', 'parent': w['vlan']['parent'],
                                     'vid': w['vlan']['vid'], 'addrs': [], 'addrs6': [], 'wan': True}
                                    for w in self.wanif if w.get('vlan')]
+        self.kernel = gwsettings.sysctl(udapi, sorted({x['name'] for x in self.links} | set(self.wan_devs)),
+                                        self.warnings)
+        self.ntp = gwsettings.ntp(udapi, self.warnings)
         self.warnings = list(dict.fromkeys(self.warnings))
 
     def validate(self, state_dir):
@@ -136,6 +139,7 @@ class Plan:
         accept_ra=2 on the WAN: without it, enabling forwarding would make the kernel ignore the router
         advertisements the WAN receives."""
         out = {'net/ipv4/conf/all/arp_ignore': '1', 'net/ipv4/conf/all/arp_announce': '2'}
+        out.update(self.kernel)  # ARP cache and connection tracking timeouts chosen in UniFi
         if not (any(x.get('addrs6') for x in self.links) or 'enable-ra' in (self.dnsmasq or '')):
             return out
         out['net/ipv6/conf/all/forwarding'] = '1'
@@ -243,6 +247,7 @@ class Engine:
             failed += ids.apply(plan.ids, self.f('suricata.env'), self.log, write)
             failed += lan.apply(plan.lan, self.cfg.state_dir, self.log, write)
             failed += qos.apply(plan.qos, state, self.log)
+            failed += gwsettings.apply_ntp(plan.ntp, state, self.log)
             write(self.f('qos.json'), json.dumps(plan.qos))
         finally:
             write(self.f('state.json'), json.dumps(state))
@@ -323,6 +328,7 @@ class Engine:
         net.teardown(state, self.log)  # also removes the failover routes
         pd.remove(state, self.log)
         wanif.remove(state, self.log)
+        gwsettings.remove_ntp(state, self.log)
         qos.apply({}, state, self.log)
         ids.apply(None, self.f('suricata.env'), self.log, write)
         lan.apply(None, self.cfg.state_dir, self.log, write)

@@ -172,7 +172,13 @@ after 5 successful ones; these thresholds differ from UniFi's. A probe succeeds 
 answer. The "Internet Verification Server" of UniFi (gateway settings, Advanced) is the host pinged: a server chosen
 there is the only one used, while the default one, `ping.ui.com`, is backed by `1.1.1.1`. "DNS Verification" gives
 the DNS servers and the domain of the queries, sent through each WAN; controllers that announce the older firmware
-format (the emulated Gateway Fiber announces 6.0.19) do not send it. The emulated Gateway Lite has a single WAN port, so
+format (the emulated Gateway Fiber announces 6.0.19) do not send it. Other gateway settings (Advanced) are applied
+only when they differ from UniFi's defaults, so a machine keeps its own settings until a value is chosen: "ARP Cache
+Timeout" (`base_reachable_time_ms` of the networks and the WANs), "Auto Firewall State Timeouts" turned off (the
+`nf_conntrack_*timeout*` settings of the kernel) and the NTP servers (a drop-in file of `systemd-timesyncd`, which
+must be the time service). Going back to the default gives the original value back for the kernel settings and
+removes the drop-in file. MSS Clamping and the connection tracking modules are not applied: a controller that
+announces 6.0.19 does not send the MSS value, and the modules are left to the kernel. The emulated Gateway Lite has a single WAN port, so
 a controller does not send a second WAN for it. `tuxgate setup --wan2 <interface>` presents instead the model of
 a Gateway Fiber (UXG-Fiber): WAN1 is `eth4`, WAN2 is `eth5` (`[general] wan` and `wan2`, and `[ports]` are written for
 you; an installation made when WAN2 was `eth6` must run `tuxgate setup` again). UniFi Network 11.1.69 adopts it and

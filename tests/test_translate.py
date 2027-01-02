@@ -15,7 +15,7 @@ import unittest
 from ipaddress import ip_network
 from unittest import mock
 
-from tuxgate import categories, cli, engine, firewall, geoip, ids, isp, lan, net, pd, ports, presence, qos, switch, traffic, wan, wanhealth, wanif
+from tuxgate import categories, cli, engine, firewall, geoip, gwsettings, ids, isp, lan, net, pd, ports, presence, qos, switch, traffic, wan, wanhealth, wanif
 from tuxgate import config as tg_config
 
 FIXTURE = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-10.6.111.json')
@@ -2053,6 +2053,101 @@ class WanFailover(Base):
             self.assertFalse(self.ask_dns(bad)[0])
         self.assertFalse(self.ask_dns(lambda q: self.dns_reply(q), peer='192.0.2.99')[0])  # answered by someone else
         self.assertFalse(wan.dns_ok('wan0', '192.0.2.53', 'a' * 64 + '.org'))  # a label too long is not even sent
+
+class GatewaySettings(Base):
+    """Gateway > Settings > Advanced: ARP cache timeout, connection tracking timeouts, NTP servers."""
+
+    def test_the_defaults_of_unifi_leave_the_system_alone(self):
+        plan = self.plan()
+        self.assertEqual(plan.kernel, {})
+        self.assertEqual(plan.ntp, [])
+        self.assertFalse([k for k in plan.sysctl if 'neigh' in k or 'netfilter' in k])
+
+    def test_a_chosen_arp_cache_timeout_is_set_on_the_networks_and_the_wan(self):
+        self.u['system']['arp']['baseReachableTime'] = 45
+        plan = self.plan()
+        self.assertEqual(plan.kernel['net/ipv4/neigh/br0/base_reachable_time_ms'], '45000')
+        self.assertEqual(plan.kernel['net/ipv4/neigh/wan0/base_reachable_time_ms'], '45000')
+        self.assertEqual(plan.sysctl['net/ipv4/neigh/br20/base_reachable_time_ms'], '45000')
+
+    def test_an_arp_cache_timeout_that_is_not_a_number_of_seconds_is_left_alone(self):
+        for bad in (0, -5, 100000, '45', True, 4.5):
+            self.u['system']['arp']['baseReachableTime'] = bad
+            plan = self.plan()
+            self.assertEqual(plan.kernel, {}, bad)
+            self.assertTrue(any('ARP cache timeout' in w for w in plan.warnings), bad)
+
+    def test_only_the_connection_tracking_timeouts_that_differ_are_set(self):
+        timeouts = self.u['firewall/settings']['conntrackTimeouts']
+        timeouts.update(tcpEstablished=3600, udpStream=60)
+        self.assertEqual(self.plan().kernel, {'net/netfilter/nf_conntrack_tcp_timeout_established': '3600',
+                                              'net/netfilter/nf_conntrack_udp_timeout_stream': '60'})
+        timeouts.update(icmp=-1, other='x', tcpClose=True)
+        plan = self.plan()
+        self.assertEqual(sorted(plan.kernel), ['net/netfilter/nf_conntrack_tcp_timeout_established',
+                                               'net/netfilter/nf_conntrack_udp_timeout_stream'])
+        self.assertEqual(len([w for w in plan.warnings if 'connection tracking timeout' in w]), 3)
+
+    def test_every_timeout_of_unifi_has_a_kernel_setting(self):
+        self.assertEqual(set(gwsettings.TIMEOUTS), set(self.u['firewall/settings']['conntrackTimeouts']))
+
+    def test_ntp_servers_chosen_in_unifi(self):
+        conf = self.u['services']['ntpClient']
+        conf['ntpServers'] = ['ntp.example.org', '192.0.2.5']
+        self.assertEqual(self.plan().ntp, ['ntp.example.org', '192.0.2.5'])
+        for bad in (['ntp.example.org', '-oProxy'], ['a b'], [5], ['x.example.org'] * 9):
+            conf['ntpServers'] = bad
+            plan = self.plan()
+            self.assertEqual(plan.ntp, [], bad)
+            self.assertTrue(any('NTP servers not applied' in w for w in plan.warnings), bad)
+        conf.update(enabled=False, ntpServers=['ntp.example.org'])
+        plan = self.plan()
+        self.assertEqual(plan.ntp, [])
+        self.assertTrue(any('NTP is turned off' in w for w in plan.warnings))
+
+    def timesyncd(self, active=True):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, 'timesyncd.conf.d', '50-tuxgate.conf')
+        self.calls = []
+
+        def fake_run(cmd, check=True, stdin=None):
+            self.calls.append(cmd)
+            return types.SimpleNamespace(returncode=int(cmd[1] == 'is-active' and not active), stdout='', stderr='')
+
+        for p in (mock.patch.object(gwsettings, 'TIMESYNCD_FILE', path), mock.patch.object(net, 'run', fake_run)):
+            p.start()
+            self.addCleanup(p.stop)
+        return path
+
+    def restarts(self):
+        return [c for c in self.calls if c[:2] == ['systemctl', 'restart']]
+
+    def test_the_ntp_servers_reach_timesyncd_and_come_off_again(self):
+        path, state, logs = self.timesyncd(), {}, []
+        old = os.umask(0o077)  # the service runs like this
+        self.addCleanup(os.umask, old)
+        self.assertEqual(gwsettings.apply_ntp(['ntp.example.org', '192.0.2.5'], state, logs.append), [])
+        with open(path) as f:
+            self.assertEqual(f.read(), '[Time]\nNTP=ntp.example.org 192.0.2.5\n')
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o644)  # timesyncd runs as its own user
+        self.assertTrue(state['ntp'])
+        self.assertEqual(len(self.restarts()), 1)
+        gwsettings.apply_ntp(['ntp.example.org', '192.0.2.5'], state, logs.append)
+        self.assertEqual(len(self.restarts()), 1)  # nothing changed: no restart
+        self.assertEqual(gwsettings.apply_ntp([], state, logs.append), [])  # back to UniFi's default servers
+        self.assertFalse(os.path.exists(path))
+        self.assertEqual(len(self.restarts()), 2)
+        self.assertEqual(gwsettings.apply_ntp([], state, logs.append), [])
+        self.assertEqual(len(self.restarts()), 2)  # nothing of ours to take off
+
+    def test_another_time_service_is_not_replaced(self):
+        path, state = self.timesyncd(active=False), {}
+        failed = gwsettings.apply_ntp(['ntp.example.org'], state, lambda m: None)
+        self.assertTrue(failed and 'systemd-timesyncd is not the time service' in failed[0])
+        self.assertFalse(os.path.exists(path))
+        self.assertFalse(state.get('ntp'))
+
 
 class WanInterfaces(unittest.TestCase):
     """The WANs that UniFi sets up as DHCP or with a fixed address are configured through systemd-networkd."""

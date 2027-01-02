@@ -25,7 +25,7 @@ def _dev(value):
 def wanted(udapi, cfg, links, warnings):
     """-> {'rules': [{'rule', 'table', 'mark'}], 'tables': {numéro: {'dev', 'strict'}}}"""
     tables = {int(t['id']): _dev(t.get('interface')) for t in udapi.get('routes/tables') or []}
-    active = {x['name'] for x in links if x['kind'] == 'wireguard'}
+    active = {x['name'] for x in links if x['kind'] in ('wireguard', 'tun')}
     out = {'rules': [], 'tables': {}}
     for r in (udapi.get('firewall/pbr') or {}).get('rules') or []:
         if not r.get('enabled', True):
@@ -63,6 +63,8 @@ def wanted(udapi, cfg, links, warnings):
                 and any(n.prefixlen == 0 for n in x['allowed']):
             warnings.append('%s : AllowedIPs 0.0.0.0/0 mais aucune règle de routage par politique ne l\'utilise, '
                             'aucun trafic n\'y passe' % x['name'])
+        if x['kind'] == 'tun' and x['client'] and x['name'] not in used:
+            warnings.append('%s: no policy route uses this OpenVPN client, no traffic goes through it' % x['name'])
     return out
 
 

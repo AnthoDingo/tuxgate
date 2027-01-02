@@ -80,7 +80,24 @@ On dit à strongSwan de ne pas installer de routes lui-même (`install_routes = 
 démarre `strongswan.service` s'il ne tourne pas, et ne l'arrête que s'il l'a démarré. Les clés et les marques de
 l'interface sont choisies par tuxgate, pas celles d'UniFi.
 
-Le routage par politique vers un client WireGuard (les « routes de trafic » d'UniFi) est appliqué : les paquets
+OpenVPN (paquet `openvpn`) est appliqué sous deux formes. Un tunnel site à site (« Site-to-Site VPN » d'UniFi,
+OpenVPN, clé statique) devient l'interface `tun<N>` avec les adresses de tunnel d'UniFi, une route vers chaque
+réseau distant et l'unité `openvpn-server@tuxgate-tun<N>`. Seul UDP avec AES-128/192/256-CBC est accepté. Un client
+VPN (« VPN Client » d'UniFi, un fichier `.ovpn` téléversé) devient `tunovpnc<N>` et
+`openvpn-client@tuxgate-tunovpnc<N>`. Le fichier téléversé n'est jamais utilisé tel quel : chaque ligne est
+confrontée à une liste de directives autorisées et un nouveau fichier est écrit. Tout ce qui pourrait exécuter une
+commande ou lire un fichier (`up`, `down`, `plugin`, `script-security`, `config`, un chemin à la place d'un bloc
+`<ca>` inclus, …) et toute directive inconnue ferment ce VPN, la directive étant nommée dans l'avertissement. Les
+routes, serveurs DNS et passerelle par défaut demandés par le fichier ou le serveur sont ignorés : le trafic
+n'entre dans un client que par les routes de trafic d'UniFi. Les clés et mots de passe vont dans des fichiers
+lisibles par root seul. Non géré : le serveur OpenVPN (comptes et certificats), les clés privées chiffrées, les
+tunnels pontés (`tap`).
+
+Limite connue : la passerelle n'annonce pas encore le routage par politique au contrôleur, qui n'envoie donc aucune
+route de trafic. Un client VPN se connecte et le réseau de son tunnel est joignable, mais aucun autre trafic n'y
+est envoyé.
+
+Le routage par politique vers un client WireGuard ou OpenVPN (les « routes de trafic » d'UniFi) est appliqué : les paquets
 concernés sont marqués par nftables puis envoyés vers une table de routage dédiée. En mode strict, une route
 « trou noir » bloque ce trafic si le VPN tombe, au lieu de le laisser sortir en clair par le WAN. Une règle
 intraduisible, ou qui vise un tunnel désactivé ou non géré, fait refuser toute la configuration pour la même
@@ -236,8 +253,9 @@ n'est jamais modifié, et si networkd ne tourne pas ou ne gère pas le WAN, rien
 ## Ce qui ne l'est pas
 
 - **WAN** : l'adresse Internet (DHCP, fixe, PPPoE) reste réglée par le système. Pas de répartition de charge.
-- **VPN** autres que les serveurs et clients WireGuard et l'IPsec site à site (basé sur les routes, clé
-  pré-partagée) : OpenVPN, IPsec basé sur les politiques, IPsec à certificats, WireGuard site à site et
+- **VPN** autres que les serveurs et clients WireGuard, l'IPsec site à site (basé sur les routes, clé
+  pré-partagée), l'OpenVPN site à site (clé statique) et les clients OpenVPN : serveur OpenVPN, IPsec basé sur les
+  politiques, IPsec à certificats, WireGuard site à site et
   Teleport (qui passe par le cloud Ubiquiti). `plan` les signale s'ils sont activés. Le clamp MSS n'est pas appliqué.
   Le routage par politique vers un second WAN (une 4G de secours, par exemple) et en IPv6 n'est pas géré non plus.
 - **IPv6** au-delà de ce qui précède : DHCPv6, les modes d'annonce de routeur autres que `ra-only`, les préfixes

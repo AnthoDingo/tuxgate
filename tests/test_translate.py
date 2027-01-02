@@ -1,4 +1,5 @@
 """Traduction d'une configuration réelle (UniFi Network 10.6.111), sans toucher au réseau."""
+import base64
 import datetime
 import gzip
 import io
@@ -15,7 +16,7 @@ import unittest
 from ipaddress import ip_network
 from unittest import mock
 
-from tuxgate import categories, cli, coexist, dnsfilter, engine, firewall, geoip, gwsettings, ids, ipsec, isp, lan, net, pd, ports, presence, qos, safesearch, switch, traffic, wan, wanhealth, wanif
+from tuxgate import categories, cli, coexist, dnsfilter, engine, firewall, geoip, gwsettings, ids, ipsec, isp, lan, net, openvpn, pd, ports, presence, qos, safesearch, switch, traffic, wan, wanhealth, wanif
 from tuxgate import config as tg_config
 
 FIXTURE = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-10.6.111.json')
@@ -3170,6 +3171,158 @@ class IpsecTunnels(Base):
         self.assertEqual(plan.ipsec, [])
         self.assertFalse([x for x in plan.links if x['kind'] == 'vti'])
         self.assertTrue(any('swanctl' in w for w in plan.warnings))
+
+
+class OpenVpnTunnels(Base):
+    """OpenVPN: a site to site tunnel with a static key, and a client file rebuilt from a whitelist."""
+    KEY = '0123456789abcdef' * 32
+    PEM = '-----BEGIN CERTIFICATE-----\nTm90IGEgcmVhbCBjZXJ0aWZpY2F0ZQ==\n-----END CERTIFICATE-----\n'
+    BASE = ['client', 'dev tun', 'proto udp', 'remote vpn.example.org 1194', 'nobind', 'cipher AES-256-GCM',
+            'auth SHA256', 'remote-cert-tls server', 'auth-user-pass']
+
+    def setUp(self):
+        super().setUp()
+        self.peer = {'name': 'site', 'id': '1', 'enabled': True, 'mode': 'peer',
+                     'authentication': [{'method': 'sharedKey', 'keyData': self.KEY}],
+                     'routePull': False, 'redirectGateway': False,
+                     'tunnel': {'protocol': 'udp', 'localPeer': {'port': 1194, 'endpointIP': '10.254.99.1'},
+                                'remotePeer': {'hostsList': [{'host': '198.51.100.7', 'port': 1194}],
+                                               'endpointIP': '10.254.99.2'},
+                                'encryptionCiphers': ['AES-256-CBC']},
+                     'remoteNetworks': ['10.99.0.0/24']}
+
+    def client(self, lines=None, extra=(), blocks=None, **entry):
+        text = '\n'.join(list(lines or self.BASE) + list(extra)) + '\n'
+        text += '<ca>\n%s</ca>\n' % self.PEM if blocks is None else blocks
+        out = {'id': '1', 'enabled': True, 'authentication': {'username': 'alice', 'password': 'not-a-real-one'},
+               'configuration': base64.b64encode(text.encode()).decode()}
+        out.update(entry)
+        return out
+
+    def links(self):
+        warnings = []
+        return openvpn.wanted(self.u, warnings), warnings
+
+    def refused(self, why, **kw):
+        self.u['vpn/openvpn/raws'] = [self.client(**kw)]
+        links, warnings = self.links()
+        self.assertEqual(links, [])
+        self.assertIn(why, ' '.join(warnings))
+
+    def test_a_site_to_site_tunnel(self):
+        self.u['vpn/openvpn/peers'] = [self.peer]
+        (link,), warnings = self.links()
+        self.assertEqual(warnings, [])
+        self.assertEqual((link['name'], link['kind'], link['client']), ('tun1', 'tun', False))
+        for line in ('dev tun1', 'proto udp4', 'lport 1194', 'remote 198.51.100.7 1194',
+                     'ifconfig 10.254.99.1 10.254.99.2', 'cipher AES-256-CBC', 'auth SHA1', 'script-security 1'):
+            self.assertIn(line, link['conf'].splitlines())
+        self.assertIn('-----BEGIN OpenVPN Static key V1-----\n' + self.KEY[:32], link['conf'])
+        self.assertEqual(openvpn.routes([link]), [['10.99.0.0/24', 'dev', 'tun1', 'metric', '1']])
+
+    def test_a_doubtful_tunnel_stays_closed(self):
+        for change in ({'tunnel': dict(self.peer['tunnel'], encryptionCiphers=['BF-CBC'])},
+                       {'authentication': [{'method': 'sharedKey', 'keyData': 'abc'}]},
+                       {'tunnel': dict(self.peer['tunnel'], protocol='tcp')},
+                       {'tunnel': dict(self.peer['tunnel'], remotePeer={
+                           'endpointIP': '10.254.99.2', 'hostsList': [{'host': 'a\nup /bin/sh', 'port': 1}]})}):
+            self.u['vpn/openvpn/peers'] = [dict(self.peer, **change)]
+            links, warnings = self.links()
+            self.assertEqual(links, [], change)
+            self.assertIn('tunnel ignored', warnings[0])
+
+    def test_server_mode_is_reported_not_started(self):
+        self.u['vpn/openvpn/peers'] = [dict(self.peer, id='2', mode='server')]
+        links, warnings = self.links()
+        self.assertEqual(links, [])
+        self.assertIn('server mode is not handled', warnings[0])
+
+    def test_a_client_file_is_rebuilt(self):
+        extra = ['redirect-gateway def1', 'dhcp-option DNS 10.0.0.1', 'route 0.0.0.0 0.0.0.0', 'verb 9',
+                 'verify-x509-name "CN=vpn.example.org, O=Example" subject', '# comment', '; other']
+        self.u['vpn/openvpn/raws'] = [self.client(extra=extra)]
+        (link,), warnings = self.links()
+        self.assertEqual(warnings, [])
+        lines = link['conf'].splitlines()
+        self.assertEqual((link['name'], link['client']), ('tunovpnc1', True))
+        for line in ('client', 'dev tunovpnc1', 'remote vpn.example.org 1194', 'route-nopull', 'script-security 1',
+                     'pull-filter ignore "redirect-gateway"', 'auth-user-pass /etc/openvpn/client/tuxgate-tunovpnc1.auth',
+                     'verify-x509-name "CN=vpn.example.org, O=Example" subject', 'verb 3', '<ca>'):
+            self.assertIn(line, lines)
+        for gone in ('dev tun', 'redirect-gateway def1', 'dhcp-option DNS 10.0.0.1', 'route 0.0.0.0 0.0.0.0',
+                     'verb 9'):
+            self.assertNotIn(gone, lines)
+        self.assertEqual(link['auth'], 'alice\nnot-a-real-one\n')
+        self.assertEqual(openvpn.routes([link]), [])
+
+    def test_anything_able_to_run_a_command_or_reach_a_file_is_refused(self):
+        for line in ('up "/bin/touch /tmp/x"', 'down /bin/sh', '--up /bin/sh', '"up" /bin/sh', 'script-security 2',
+                     'plugin /tmp/evil.so', 'tls-verify /bin/sh', 'route-up /bin/sh', 'ipchange /bin/sh',
+                     'learn-address /bin/sh', 'client-connect /bin/sh', 'config /etc/shadow', 'log /etc/passwd',
+                     'status /etc/passwd', 'writepid /etc/passwd', 'management 0.0.0.0 1234', 'iproute /bin/sh',
+                     'askpass /etc/shadow', 'secret /etc/shadow', 'ca /etc/shadow', 'cd /', 'chroot /', 'daemon',
+                     'providers legacy', 'engine x', 'dev tap', 'cipher BF-CBC', 'auth MD5', 'tls-cipher DEFAULT:@SECLEVEL=0',
+                     'verify-x509-name "a\\"b"', 'remote $(id) 1194', 'dev tun "x'):
+            self.u['vpn/openvpn/raws'] = [self.client(extra=[line])]
+            links, warnings = self.links()
+            self.assertEqual(links, [], line)
+            self.assertIn('tunnel ignored', warnings[0], line)
+
+    def test_inline_blocks_only_hold_certificates(self):
+        ca = '<ca>\n%s</ca>\n' % self.PEM
+        for blocks in ('<ca>\nup /bin/sh\n</ca>\n', ca + '<connection>\nremote a 1\nup /bin/sh\n</connection>\n',
+                       '<ca>\n' + self.PEM, '<ca>\n-----BEGIN CERTIFICATE-----\nup /bin/sh\n'
+                       '-----END CERTIFICATE-----\n</ca>\n', ''):
+            self.u['vpn/openvpn/raws'] = [self.client(blocks=blocks)]
+            self.assertEqual(self.links()[0], [], blocks)
+        text = '<ca>\nCertificate: text before\n%sup /bin/sh\n</ca>\n' % self.PEM  # outside the markers: dropped
+        self.u['vpn/openvpn/raws'] = [self.client(blocks=text)]
+        self.assertNotIn('up /bin/sh', self.links()[0][0]['conf'])
+
+    def test_credentials_and_file_are_checked(self):
+        self.refused('user name or password', authentication={'username': 'a\nb', 'password': 'x'})
+        self.refused('cannot be read', configuration='%%%')
+        self.refused('no remote server', lines=['client', 'dev tun'])
+
+    def test_plan_interfaces_policy_routes_and_missing_program(self):
+        self.u['vpn/openvpn/raws'] = [self.client()]
+        self.u['routes/tables'] = [{'id': 101, 'interface': 'tunovpnc1'}]
+        self.u['firewall/pbr'] = {'rules': [{'enabled': True, 'description': 'p', 'id': 1, 'ipVersion': 'v4only',
+                                             'routingMode': {'mode': 'table', 'pbrTable': 101}}]}
+        plan = self.plan()
+        self.assertEqual(plan.policy['tables'][101]['dev'], 'tunovpnc1')
+        described = plan.describe()
+        self.assertIn('OpenVPN client', described)
+        self.assertNotIn('not-a-real-one', described)
+        with mock.patch.object(engine.shutil, 'which', return_value=None), self.assertRaises(net.NetError):
+            plan.validate('/nonexistent')
+
+    def test_the_gateway_announces_openvpn(self):
+        payload = {'udapi_version': {'versionDetail': {}}}
+        openvpn.declare(payload)
+        self.assertEqual(payload['udapi_caps'], 128)
+        self.assertEqual(payload['udapi_version']['versionDetail'], {'vpn/openvpn/peers': 8, 'vpn/openvpn/raws': 8})
+
+    def test_apply_writes_private_files_starts_units_and_removes_them(self):
+        self.u['vpn/openvpn/peers'] = [self.peer]
+        self.u['vpn/openvpn/raws'] = [self.client()]
+        links = self.links()[0]
+        written, calls, state = {}, [], {}
+
+        def run(cmd, **kw):
+            calls.append(' '.join(cmd))
+            return types.SimpleNamespace(returncode=1 if 'is-active' in cmd else 0, stdout='', stderr='')
+
+        with mock.patch.object(net, 'run', side_effect=run), mock.patch.object(openvpn.os, 'unlink'):
+            self.assertEqual(openvpn.apply(links, state, lambda m: None, written.__setitem__), [])
+            self.assertIn('systemctl restart --no-block openvpn-server@tuxgate-tun1.service', calls)
+            self.assertIn('systemctl restart --no-block openvpn-client@tuxgate-tunovpnc1.service', calls)
+            self.assertEqual(sorted(written), ['/etc/openvpn/client/tuxgate-tunovpnc1.auth',
+                                               '/etc/openvpn/client/tuxgate-tunovpnc1.conf',
+                                               '/etc/openvpn/server/tuxgate-tun1.conf'])
+            openvpn.remove(state, lambda m: None)
+        self.assertIn('systemctl stop openvpn-server@tuxgate-tun1.service', calls)
+        self.assertEqual(state['openvpn'], {})
 
 
 class Imports(unittest.TestCase):

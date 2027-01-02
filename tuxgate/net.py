@@ -7,7 +7,7 @@ import ipaddress
 import json
 import subprocess
 
-from . import ipsec, pbr, switch, vpn, wan
+from . import ipsec, openvpn, pbr, switch, vpn, wan
 from .config import IFNAME
 
 ROUTE_PROTO = '99'
@@ -58,7 +58,7 @@ def wanted(udapi, cfg, warnings):
     """-> (ifmap, links) ; links = liste ordonnée de dictionnaires (VLAN avant les ponts)."""
     interfaces = udapi.get('interfaces') or []
     ifmap = IfMap(cfg.ports, interfaces)
-    for name in list(vpn.names(udapi)) + list(ipsec.names(udapi)):
+    for name in list(vpn.names(udapi)) + list(ipsec.names(udapi)) + list(openvpn.names(udapi)):
         ifmap.names.setdefault(name, name)
     vlans, bridges, seen = [], [], set()
     wans = wan.uids(udapi, cfg)
@@ -135,7 +135,8 @@ def wanted(udapi, cfg, warnings):
         else:
             warnings.append('%s : type d\'interface « %s » non géré' % (uid, kind))
     _check_switch_ports(switches, vlans, bridges, {cfg.ports.get(u.split('.')[0]) for u in wans | {cfg.wan}})
-    links = list(switches.values()) + vlans + bridges + vpn.wanted(udapi, warnings) + ipsec.wanted(udapi, warnings)
+    links = list(switches.values()) + vlans + bridges + vpn.wanted(udapi, warnings) + ipsec.wanted(udapi, warnings) \
+        + openvpn.wanted(udapi, warnings)
     for link in links:
         if link['name'] in seen or link['name'] in cfg.ports.values():
             raise NetError('nom d\'interface en double : %s' % link['name'])
@@ -324,7 +325,7 @@ def reconcile(links, routes, state, log, policy=None, sysctl=None):
         name, kind = link['name'], 'bridge' if link['kind'] == 'switch' else link['kind']
         if name in now and name not in created and now[name]['kind'] != kind:
             raise NetError('%s already exists and is not a %s' % (name, kind))
-        if link['kind'] == 'switch' and name in now and name not in created:
+        if link['kind'] in ('switch', 'tun') and name in now and name not in created:
             raise NetError('%s already exists and was not created by tuxgate' % name)
         needed = {'vlan': lambda: [link['parent']], 'switch': lambda: link['members'],
                   'bridge': lambda: link['members']}.get(link['kind'], list)()
@@ -352,6 +353,8 @@ def reconcile(links, routes, state, log, policy=None, sysctl=None):
                 run(['ip', 'link', 'add', 'link', link['parent'], 'name', name, 'type', 'vlan', 'id', str(link['vid'])])
             elif link['kind'] == 'wireguard':
                 run(['ip', 'link', 'add', name, 'type', 'wireguard'])
+            elif link['kind'] == 'tun':  # persistent: routes and rules can use it while OpenVPN is away
+                run(['ip', 'tuntap', 'add', 'dev', name, 'mode', 'tun'])
             elif link['kind'] == 'vti':
                 run(['ip', 'link', 'add', name, 'type', 'vti', 'local', link['local'], 'remote', link['remote'],
                      'key', str(link['key'])])
@@ -398,6 +401,8 @@ def reconcile(links, routes, state, log, policy=None, sysctl=None):
             switch.set_vlans(run, link)
         run(['ip', 'link', 'set', name, 'up'])
         have = live()[name]['v4']
+        if link['kind'] == 'tun':  # OpenVPN sets the addresses of its own interface
+            have = []
         for a in [a for a in have if a not in link['addrs']]:
             run(['ip', 'addr', 'del', a, 'dev', name])
         for a in link['addrs']:

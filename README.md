@@ -82,7 +82,21 @@ install routes itself (`install_routes = no`, file `/etc/strongswan.d/tuxgate.co
 sides it would send everything into the tunnel. tuxgate starts `strongswan.service` when it is not running and
 stops it again only if it started it. Keys and marks of the interface are chosen by tuxgate, not UniFi's.
 
-Policy-based routing into a WireGuard client (UniFi "traffic routes") is applied: matching packets are marked
+OpenVPN (package `openvpn`) is applied in two forms. A site-to-site tunnel (UniFi "Site-to-Site VPN", OpenVPN,
+static key) becomes the interface `tun<N>` with UniFi's tunnel addresses, a route to each remote network, and the
+unit `openvpn-server@tuxgate-tun<N>`. Only UDP with AES-128/192/256-CBC is accepted. A VPN client (UniFi "VPN
+Client", an uploaded `.ovpn` file) becomes `tunovpnc<N>` and `openvpn-client@tuxgate-tunovpnc<N>`. The uploaded
+file is never used as it is: every line is checked against a list of allowed directives and a new file is written.
+Anything that could run a command or read a file (`up`, `down`, `plugin`, `script-security`, `config`, a path
+instead of an inline `<ca>` block, ...) or any unknown directive closes that VPN, with the directive named in the
+warning. Routes, DNS servers and default gateway asked by the file or the server are ignored: traffic only enters
+a client through UniFi's policy routes. Keys and passwords go to files only root can read. Not handled: OpenVPN
+server mode (user accounts and certificates), encrypted private keys, bridged (`tap`) tunnels.
+
+Known limit: the gateway does not yet announce policy routing to the controller, which therefore sends no traffic
+route. A VPN client connects and the network of its tunnel is reachable, but no other traffic is sent into it.
+
+Policy-based routing into a WireGuard or OpenVPN client (UniFi "traffic routes") is applied: matching packets are marked
 by nftables and sent to a dedicated routing table. In strict mode a blackhole route blocks that traffic if the
 VPN goes down, instead of letting it leave unencrypted through the WAN. A rule that cannot be translated, or
 that targets a disabled or unmanaged tunnel, causes the whole configuration to be rejected for the same reason.
@@ -219,8 +233,8 @@ nothing is written and the failure is reported. `tuxgate restore` removes these 
 ## What is not
 
 - **WAN**: the Internet addresses (DHCP, static, PPPoE) are still configured by the system. No load balancing.
-- **VPNs** other than WireGuard servers and clients and IPsec site-to-site (route based, pre-shared key): OpenVPN,
-  policy-based IPsec, IPsec with certificates, WireGuard site-to-site and Teleport (which goes through the
+- **VPNs** other than WireGuard servers and clients, IPsec site-to-site (route based, pre-shared key), OpenVPN
+  site-to-site (static key) and OpenVPN clients: OpenVPN server mode, policy-based IPsec, IPsec with certificates, WireGuard site-to-site and Teleport (which goes through the
   Ubiquiti cloud). `plan` reports them when enabled. MSS clamping is not applied.
   Policy-based routing towards a second WAN (such as a 4G backup) and over IPv6 is not handled either.
 - **IPv6** beyond the above: DHCPv6, the router-advertisement modes other than `ra-only`, delegated prefixes

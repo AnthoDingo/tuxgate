@@ -11,7 +11,7 @@ import tempfile
 import time
 import urllib.parse
 
-from . import dns, dnsfilter, firewall, geoip, gwsettings, ids, ipsec, lan, net, pbr, pd, qos, vpn, wan, wanif
+from . import dns, dnsfilter, firewall, geoip, gwsettings, ids, ipsec, lan, net, openvpn, pbr, pd, qos, vpn, wan, wanif
 
 KNOWN = {'interfaces', 'services', 'system', 'unifi', 'version', 'versionFormat', 'versionDetail', 'firewall/nat',
          'firewall/sets', 'firewall/filter', 'firewall/settings', 'routes/static', 'services/radius-profiles',
@@ -52,7 +52,8 @@ class Plan:
         udapi = json.loads(raw)['udapi']
         self.ifmap, self.links = net.wanted(udapi, cfg, self.warnings)
         self.ipsec = [x for x in self.links if x['kind'] == 'vti']
-        self.routes = net.wanted_routes(udapi, cfg, self.ifmap, self.warnings) + vpn.routes(self.links)
+        self.routes = net.wanted_routes(udapi, cfg, self.ifmap, self.warnings) + vpn.routes(self.links) \
+            + openvpn.routes(self.links)
         self.warnings += vpn.unmanaged(udapi)
         self.wanif = wanif.wanted(udapi, cfg, self.ifmap, self.warnings)
         self.pd = pd.wanted(udapi, cfg, self.ifmap, self.warnings)
@@ -113,6 +114,12 @@ class Plan:
             self.warnings.append('IPsec: "swanctl" not found (install strongswan-swanctl), tunnels ignored')
             self.links = [x for x in self.links if x['kind'] != 'vti']
             self.ipsec = []
+        if any(x['kind'] == 'tun' for x in self.links) and not shutil.which('openvpn'):
+            self.warnings.append('OpenVPN: "openvpn" not found (install openvpn), tunnels ignored')
+            self.links = [x for x in self.links if x['kind'] != 'tun']
+            self.routes = [r for r in self.routes if not (len(r) > 2 and r[2].startswith('tun'))]
+            if self.policy['tables']:
+                raise net.NetError('policy routes need OpenVPN: install openvpn')
         net.run(['nft', '-c', '-f', '-'], stdin=self.nft)
         try:
             self._test_dnsmasq(state_dir, self.dnsmasq)
@@ -167,6 +174,8 @@ class Plan:
             elif x['kind'] == 'wireguard':  # never the key: only the role, the port and the number of peers
                 what = 'WireGuard %s, %d peer(s)' % (('client' if x['client'] else 'server port %d' % x['port']),
                                                      x['peers'])
+            elif x['kind'] == 'tun':  # never the key, the file or the addresses
+                what = 'OpenVPN %s' % ('client' if x['client'] else 'site to site')
             elif x['kind'] == 'vti':  # never the key nor the addresses: only the IKE version
                 what = 'IPsec tunnel (route based, IKEv%d)' % x['version']
             else:
@@ -250,9 +259,11 @@ class Engine:
         # Pare-feu d'abord : aucun nouveau réseau n'existe avant ses règles
         net.run(['nft', '-f', '-'], stdin=plan.nft)
         try:
+            openvpn.prune(plan.links, state, self.log)  # before their interfaces are deleted
             failed = net.reconcile(plan.links, plan.routes, state, self.log, plan.policy, plan.sysctl)
             failed += wanif.apply(plan.wanif, state, self.log)  # before pd: it looks for the WAN's networkd file
             failed += ipsec.apply(plan.ipsec, state, self.log, write)  # after the VTI links exist
+            failed += openvpn.apply(plan.links, state, self.log, write)  # after the tun interfaces exist
             failed += pd.apply(plan.pd, state, self.log)
             failed += ids.apply(plan.ids, self.f('suricata.env'), self.log, write)
             failed += lan.apply(plan.lan, self.cfg.state_dir, self.log, write)
@@ -335,6 +346,7 @@ class Engine:
         state = read_json(self.f('state.json'), {})
         write(self.f('dnsmasq.conf'), 'port=0\n')
         net.run(shlex.split(self.cfg.dnsmasq_reload), check=False)
+        openvpn.remove(state, self.log)
         net.teardown(state, self.log)  # also removes the failover routes
         pd.remove(state, self.log)
         wanif.remove(state, self.log)

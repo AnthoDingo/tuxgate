@@ -13,10 +13,10 @@ KEY = re.compile(r'[A-Za-z0-9+/]{43}=')
 ID = re.compile(r'\d{1,4}')
 KINDS = (('servers', 'wgsrv'), ('clients', 'wgclt'))
 # Sections VPN qu'on ne sait pas appliquer : signalées seulement si elles sont actives
-UNMANAGED = (('vpn/openvpn/peers', 'OpenVPN'),
-             ('vpn/openvpn/raws', 'OpenVPN'), ('vpn/wireguard/site-to-sites', 'WireGuard site à site'))
+UNMANAGED = (('vpn/wireguard/site-to-sites', 'WireGuard site à site'),)
 HANDLED = {'vpn/wireguard/servers', 'vpn/wireguard/clients', 'vpn/teleport', 'vpn/ipsec',
-           'vpn/ipsec/site-to-site'} | {k for k, _ in UNMANAGED}  # IPsec site to site: see ipsec.py
+           'vpn/ipsec/site-to-site',
+           'vpn/openvpn/peers', 'vpn/openvpn/raws'} | {k for k, _ in UNMANAGED}  # see ipsec.py and openvpn.py
 
 
 def names(udapi):

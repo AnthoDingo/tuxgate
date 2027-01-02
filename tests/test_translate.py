@@ -2026,6 +2026,67 @@ class WanFailover(Base):
             net.reconcile([], [], {}, lambda m: None)
         self.assertFalse([c for c in calls if c[:4] == ['ip', '-4', 'route', 'del']])
 
+    def test_ipv6_only_where_unifi_turns_it_on(self):
+        self.assertNotIn('targets6', self.wan_plan().wans[0])
+        for i in self.u['interfaces']:
+            if i['identification']['id'] in ('eth5', 'eth6.832'):
+                i['addresses'].append({'type': 'dynamic', 'version': 'v6', 'origin': 'dhcp'})
+        plan = self.wan_plan()
+        self.assertEqual([w['targets6'] for w in plan.wans], [wan.FALLBACK6, wan.FALLBACK6])
+        self.assertTrue(any('NAT66' in w for w in plan.warnings))
+        self.monitors({'id': 'eth6.832-0', 'type': 'icmp', 'target': 'check.example.net'})
+        self.assertEqual(self.wan_plan().wans[0]['targets6'], ['check.example.net'])
+        self.monitors({'id': 'eth6.832-0', 'type': 'icmp', 'target': '192.0.2.7'})  # says nothing about IPv6
+        self.assertEqual(self.wan_plan().wans[0]['targets6'], wan.FALLBACK6)
+
+    def test_ipv6_fails_over_on_its_own(self):
+        self.calls, down, logs = [], set(), []
+
+        def fake_run(cmd, check=True, stdin=None):
+            self.calls.append(cmd)
+            out, code = '', 0
+            if cmd[:2] == ['ip', '-j'] and cmd[3:5] == ['route', 'show']:
+                out = json.dumps([{'dst': 'default', 'gateway': 'fe80::1' if cmd[2] == '-6' else '198.51.100.1',
+                                   'protocol': 'ra'}])
+            if cmd[0] == 'ping':
+                code = int((cmd[cmd.index('-I') + 1], cmd[-1]) in down)
+            return types.SimpleNamespace(returncode=code, stdout=out, stderr='')
+
+        wans = [{'dev': d, 'targets': ['192.0.2.1'], 'targets6': ['2001:db8::1']} for d in ('wan0', 'backup')]
+        with mock.patch.object(net, 'run', fake_run), \
+                mock.patch.object(net, 'live', return_value={'wan0': {'v6': ['2001:db8:1::2/64']}}):
+            monitor = wan.Monitor(logs.append)
+            monitor.run(wans)
+            self.assertIn(['ip', '-6', 'route', 'replace', '::/1', 'via', 'fe80::1', 'dev', 'wan0', 'metric', '77',
+                           'proto', '99'], self.calls)
+            down.add(('wan0', '2001:db8::1'))
+            for _ in range(wan.DOWN_AFTER):
+                self.calls.clear()
+                monitor.run(wans)
+            self.assertEqual({c[c.index('dev') + 1] for c in self.calls if c[:4] == ['ip', '-6', 'route', 'replace']},
+                             {'backup'})
+            self.assertEqual({c[c.index('dev') + 1] for c in self.calls if c[:3] == ['ip', 'route', 'replace']},
+                             {'wan0'})  # IPv4 still goes through the first WAN
+            self.assertIn(['conntrack', '-D', '-f', 'ipv6', '--reply-dst', '2001:db8:1::2'], self.calls)
+            self.assertIn('WAN wan0 is down for IPv6', logs)
+            self.calls.clear()
+            monitor.run([])  # failover turned off: both versions go back to the system
+        self.assertEqual([c for c in self.calls if 'del' in c][-1][:5], ['ip', '-6', 'route', 'del', '8000::/1'])
+
+    def test_ipv6_failover_routes_survive_reconcile(self):
+        calls = []
+
+        def fake_run(cmd, check=True, stdin=None):
+            calls.append(cmd)
+            out = '[]'
+            if cmd[:4] == ['ip', '-j', '-6', 'route']:
+                out = json.dumps([{'dst': d, 'metric': 77} for d in wan.HALVES6])
+            return types.SimpleNamespace(returncode=0, stdout=out, stderr='')
+
+        with mock.patch.object(net, 'run', fake_run):
+            net.reconcile([], [], {}, lambda m: None)
+        self.assertFalse([c for c in calls if c[:4] == ['ip', '-6', 'route', 'del']])
+
     def test_a_dns_answer_keeps_a_link_up_when_the_pings_are_lost(self):
         monitor = self.monitor()
         self.dead.update(('wan0', 'backup'))  # no ping comes back

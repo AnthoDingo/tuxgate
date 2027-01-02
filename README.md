@@ -177,7 +177,13 @@ after 5 successful ones; these thresholds differ from UniFi's. A probe succeeds 
 answer. The "Internet Verification Server" of UniFi (gateway settings, Advanced) is the host pinged: a server chosen
 there is the only one used, while the default one, `ping.ui.com`, is backed by `1.1.1.1`. "DNS Verification" gives
 the DNS servers and the domain of the queries, sent through each WAN; controllers that announce the older firmware
-format (the emulated Gateway Fiber announces 6.0.19) do not send it. Other gateway settings (Advanced) are applied
+format (the emulated Gateway Fiber announces 6.0.19) do not send it.
+
+IPv6 fails over the same way (`::/1` and `8000::/1`), on the WANs where UniFi turns IPv6 on, with its own health: a
+link can stay in use for IPv4 while IPv6 has moved. The host pinged is the server chosen in UniFi when it is a name or
+an IPv6 address, else `2606:4700:4700::1111` and `2001:4860:4860::8888`; "DNS Verification" is IPv4 only. Public IPv6
+addresses belong to one provider: after a switch, clients only keep their IPv6 access where UniFi translates the
+addresses (NAT66). Other gateway settings (Advanced) are applied
 only when they differ from UniFi's defaults, so a machine keeps its own settings until a value is chosen: "ARP Cache
 Timeout" (`base_reachable_time_ms` of the networks and the WANs), "Auto Firewall State Timeouts" turned off (the
 `nf_conntrack_*timeout*` settings of the kernel) and the NTP servers (a drop-in file of `systemd-timesyncd`, which
@@ -201,8 +207,7 @@ nothing is written and the failure is reported. `tuxgate restore` removes these 
 
 ## What is not
 
-- **WAN**: the Internet addresses (DHCP, static, PPPoE) are still configured by the system. No load balancing and no
-  IPv6 failover.
+- **WAN**: the Internet addresses (DHCP, static, PPPoE) are still configured by the system. No load balancing.
 - **VPNs** other than WireGuard servers and clients: IPsec site-to-site, OpenVPN, WireGuard site-to-site and
   Teleport (which goes through the Ubiquiti cloud). `plan` reports them when enabled. MSS clamping is not applied.
   Policy-based routing towards a second WAN (such as a 4G backup) and over IPv6 is not handled either.

@@ -406,7 +406,7 @@ def reconcile(links, routes, state, log, policy=None, sysctl=None):
         keep = {(r[1] if r[0] == 'blackhole' else r[0], r[-1]) for r in ours}
         for r in _json(['ip', '-j', flag, 'route', 'show', 'proto', ROUTE_PROTO]):
             dst = r['dst'] if '/' in r['dst'] else r['dst'] + host
-            if dst in wan.HALVES and str(r.get('metric')) == wan.METRIC:  # WAN failover, handled by wan.py
+            if dst in wan.HALVES + wan.HALVES6 and str(r.get('metric')) == wan.METRIC:  # WAN failover, handled by wan.py
                 continue
             if (dst, str(r.get('metric', 0))) not in keep:
                 run((['ip', flag, 'route', 'del'] + (['blackhole'] if r.get('type') == 'blackhole' else []) +

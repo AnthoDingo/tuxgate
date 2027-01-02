@@ -3,6 +3,10 @@
 The system still configures every WAN, with a default route on each one. tuxgate only probes the links and
 covers those routes with two more specific ones (0.0.0.0/1 and 128.0.0.0/1) through the best healthy WAN.
 System routes are never changed: removing the two routes gives the system its own choice back.
+
+IPv6 is handled the same way (::/1 and 8000::/1), for the WANs on which UniFi turns it on, with its own health: a
+link may well carry one protocol and not the other. Addresses are not translated here: after a switch, clients keep
+addresses of the other provider unless UniFi translates them (NAT66).
 """
 import ipaddress
 import json
@@ -15,9 +19,11 @@ from .dns import HOST
 from .pbr import VPN_NAME
 
 HALVES = ('0.0.0.0/1', '128.0.0.0/1')
+HALVES6 = ('::/1', '8000::/1')
 METRIC = '77'  # tells these routes apart from the static routes, which net.reconcile cleans up
 DOWN_AFTER, UP_AFTER = 3, 5  # consecutive probes needed to change the health of a link
 FALLBACK_TARGETS = ['1.1.1.1', 'ping.ui.com']
+FALLBACK6 = ['2606:4700:4700::1111', '2001:4860:4860::8888']
 DEFAULT_SERVER = 'ping.ui.com'  # UniFi's default "Internet Verification Server"
 DNS_DOMAIN = 'ui.com'  # UniFi's default domain for "DNS Verification"
 DNS_TIMEOUT = 2.0
@@ -74,8 +80,24 @@ def _targets(udapi, entry):
     return sorted(found, key=lambda t: not _is_ip(t))[:4], dns[:4]
 
 
+def _targets6(targets):
+    """IPv6 hosts to ping, from the IPv4 ones: a server chosen in UniFi by name or IPv6 address decides; an IPv4
+    address says nothing about IPv6, and neither does the default server."""
+    chosen = []
+    for t in targets:
+        if t not in FALLBACK_TARGETS and t != DEFAULT_SERVER and not _is_ip(t):
+            chosen.append(t)
+    return chosen or list(FALLBACK6)
+
+
+def _has_ipv6(udapi, uid):
+    return any(a.get('version') == 'v6' for i in udapi.get('interfaces') or []
+               if (i.get('identification') or {}).get('id') == uid for a in i.get('addresses') or [])
+
+
 def wanted(udapi, ifmap, warnings):
-    """-> [{'dev', 'targets'}] in priority order; empty when there is nothing to fail over."""
+    """-> [{'dev', 'targets', 'dns', 'targets6' when the WAN has IPv6}] in priority order; empty when there is nothing
+    to fail over."""
     conf = _conf(udapi)
     entries = [e for e in conf.get('wanInterfaces') or [] if not VPN_NAME.match(_ident(e.get('interface')))]
     if not conf.get('enabled') or len(entries) < 2:
@@ -85,7 +107,10 @@ def wanted(udapi, ifmap, warnings):
         uid = _ident(e.get('interface'))
         try:
             targets, dns = _targets(udapi, e)
-            out.append({'dev': ifmap(uid), 'targets': targets, 'dns': [list(d) for d in dns]})
+            entry = {'dev': ifmap(uid), 'targets': targets, 'dns': [list(d) for d in dns]}
+            if _has_ipv6(udapi, uid):
+                entry['targets6'] = _targets6(targets)
+            out.append(entry)
         except KeyError:
             warnings.append('WAN failover: %s has no interface in [ports], left out' % uid[:20])
     if any(g.get('algorithm') != 'single' or len(g.get('interfaces') or []) > 1
@@ -93,7 +118,10 @@ def wanted(udapi, ifmap, warnings):
         warnings.append('WAN load balancing is not handled: one WAN at a time, by priority')
     if len(out) < 2:
         return []
-    warnings.append('WAN failover is IPv4 only; the system must give each WAN its own default route')
+    warnings.append('WAN failover: the system must give each WAN its own default route')
+    if sum('targets6' in w for w in out) > 1:
+        warnings.append('IPv6 failover: public addresses belong to one provider, after a switch they only work where '
+                        'UniFi translates them (NAT66)')
     return out
 
 
@@ -129,7 +157,8 @@ class Monitor:
     def __init__(self, log):
         self.log = log
         self.health = {}  # device -> [up, probes in a row that disagree with it]
-        self.active = None  # None: unknown (start), False: system routing, else the chosen device
+        # None: unknown (start), False: system routing, else the chosen device; one choice per IP version
+        self.active = {4: None, 6: None}
 
     @staticmethod
     def _probe(dev, targets, dns=()):
@@ -138,54 +167,61 @@ class Monitor:
                     for t in targets)
                 or any(dns_ok(dev, server, domain) for server, domain in dns))
 
-    def _up(self, dev, targets, dns=()):
-        state = self.health.setdefault(dev, [True, 0])
+    def _up(self, dev, targets, dns=(), family=4):
+        state = self.health.setdefault((dev, family), [True, 0])
         if self._probe(dev, targets, dns) == state[0]:
             state[1] = 0
         else:
             state[1] += 1
             if state[1] >= (DOWN_AFTER if state[0] else UP_AFTER):
                 state[:] = [not state[0], 0]
-                self.log('WAN %s is %s' % (dev, 'up' if state[0] else 'down'))
+                self.log('WAN %s is %s%s' % (dev, 'up' if state[0] else 'down', ' for IPv6' if family == 6 else ''))
         return state[0]
 
     @staticmethod
-    def _next_hop(dev):
+    def _next_hop(dev, family=4):
         """Arguments of the system's own default route through `dev`, or None."""
-        res = net.run(['ip', '-j', '-4', 'route', 'show', 'default', 'dev', dev], check=False)
+        res = net.run(['ip', '-j', '-%d' % family, 'route', 'show', 'default', 'dev', dev], check=False)
         for r in json.loads(res.stdout.strip() or '[]'):
             if str(r.get('protocol')) != net.ROUTE_PROTO:
                 return (['via', r['gateway']] if r.get('gateway') else []) + ['dev', dev]
         return None
 
     def run(self, wans):
-        """One pass: probe every WAN, then point the traffic at the best one."""
+        """One pass: probe every WAN, then point the traffic at the best one, for each IP version."""
+        self._run(4, [(w['dev'], w['targets'], w.get('dns') or ()) for w in wans])
+        self._run(6, [(w['dev'], w['targets6'], ()) for w in wans if w.get('targets6')])
+
+    def _run(self, family, wans):
+        ip, halves = (['ip'], HALVES) if family == 4 else (['ip', '-6'], HALVES6)
+        name = 'default traffic' if family == 4 else 'IPv6 default traffic'
         best = None
-        for w in wans:
-            up = self._up(w['dev'], w['targets'], w.get('dns') or ())  # all of them: to see a better link come back
-            hop = self._next_hop(w['dev']) if up and best is None else None
+        for dev, targets, dns in wans:
+            up = self._up(dev, targets, dns, family)  # all of them: to see a better link come back
+            hop = self._next_hop(dev, family) if up and best is None else None
             if hop:
-                best = (w['dev'], hop)
+                best = (dev, hop)
         if best is None:  # nothing usable (or no failover): leave the system's routing alone
-            if self.active is not False:
-                for half in HALVES:
-                    net.run(['ip', 'route', 'del', half, 'metric', METRIC, 'proto', net.ROUTE_PROTO], check=False)
-                self.active = False
+            if self.active[family] is not False:
+                for half in halves:
+                    net.run(ip + ['route', 'del', half, 'metric', METRIC, 'proto', net.ROUTE_PROTO], check=False)
+                self.active[family] = False
             return
         dev, hop = best
-        for half in HALVES:
-            net.run(['ip', 'route', 'replace', half] + hop + ['metric', METRIC, 'proto', net.ROUTE_PROTO])
-        if dev != self.active:
-            self.log('default traffic goes through %s' % dev)
-            if self.active:
-                self._forget(self.active)
-            self.active = dev
+        for half in halves:
+            net.run(ip + ['route', 'replace', half] + hop + ['metric', METRIC, 'proto', net.ROUTE_PROTO])
+        if dev != self.active[family]:
+            self.log('%s goes through %s' % (name, dev))
+            if self.active[family]:
+                self._forget(self.active[family], family)
+            self.active[family] = dev
 
-    def _forget(self, dev):
+    def _forget(self, dev, family=4):
         """Drop the connections translated to the old WAN's address: they cannot survive on another link."""
-        for cidr in (net.live().get(dev) or {}).get('v4', []):
+        for cidr in (net.live().get(dev) or {}).get('v%d' % family, []):
             try:
-                net.run(['conntrack', '-D', '--reply-dst', cidr.split('/')[0]], check=False)
+                net.run(['conntrack', '-D'] + (['-f', 'ipv6'] if family == 6 else [])
+                        + ['--reply-dst', cidr.split('/')[0]], check=False)
             except OSError:
                 self.log('conntrack not found: old connections expire on their own')
                 return

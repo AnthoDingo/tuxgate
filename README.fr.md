@@ -187,7 +187,13 @@ diffèrent de ceux d'UniFi. Une sonde réussit quand un ping ou une requête DNS
 Verification Server » d'UniFi (réglages de la gateway, Advanced) est l'hôte interrogé par ping : un serveur choisi
 là est le seul utilisé, alors que celui par défaut, `ping.ui.com`, est doublé par `1.1.1.1`. « DNS Verification »
 donne les serveurs DNS et le domaine des requêtes, envoyées par chaque WAN ; les contrôleurs qui annoncent l'ancien
-format de firmware (la Gateway Fiber émulée annonce 6.0.19) ne l'envoient pas. Les autres réglages de la gateway
+format de firmware (la Gateway Fiber émulée annonce 6.0.19) ne l'envoient pas.
+
+L'IPv6 bascule de la même façon (`::/1` et `8000::/1`), sur les WAN où UniFi active l'IPv6, avec son propre état : un
+lien peut rester utilisé en IPv4 alors que l'IPv6 est passé sur l'autre. L'hôte sondé est le serveur choisi dans UniFi
+s'il s'agit d'un nom ou d'une adresse IPv6, sinon `2606:4700:4700::1111` et `2001:4860:4860::8888` ; « DNS
+Verification » est en IPv4 seulement. Les adresses IPv6 publiques appartiennent à un fournisseur : après une bascule,
+les clients ne gardent leur accès IPv6 que si UniFi traduit les adresses (NAT66). Les autres réglages de la gateway
 (Advanced) ne sont appliqués que s'ils diffèrent des valeurs par défaut d'UniFi, si bien qu'une machine garde ses
 propres réglages tant qu'aucune valeur n'est choisie : « ARP Cache Timeout » (`base_reachable_time_ms` des réseaux
 et des WAN), « Auto Firewall State Timeouts » décoché (les réglages `nf_conntrack_*timeout*` du noyau) et les
@@ -217,8 +223,7 @@ n'est jamais modifié, et si networkd ne tourne pas ou ne gère pas le WAN, rien
 
 ## Ce qui ne l'est pas
 
-- **WAN** : l'adresse Internet (DHCP, fixe, PPPoE) reste réglée par le système. Pas de répartition de charge ni de
-  bascule IPv6.
+- **WAN** : l'adresse Internet (DHCP, fixe, PPPoE) reste réglée par le système. Pas de répartition de charge.
 - **VPN** autres que les serveurs et clients WireGuard : IPsec site à site, OpenVPN, WireGuard site à site et
   Teleport (qui passe par le cloud Ubiquiti). `plan` les signale s'ils sont activés. Le clamp MSS n'est pas appliqué.
   Le routage par politique vers un second WAN (une 4G de secours, par exemple) et en IPv6 n'est pas géré non plus.

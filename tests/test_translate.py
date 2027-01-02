@@ -15,7 +15,7 @@ import unittest
 from ipaddress import ip_network
 from unittest import mock
 
-from tuxgate import categories, cli, coexist, engine, firewall, geoip, gwsettings, ids, isp, lan, net, pd, ports, presence, qos, switch, traffic, wan, wanhealth, wanif
+from tuxgate import categories, cli, coexist, dnsfilter, engine, firewall, geoip, gwsettings, ids, isp, lan, net, pd, ports, presence, qos, safesearch, switch, traffic, wan, wanhealth, wanif
 from tuxgate import config as tg_config
 
 FIXTURE = os.path.join(os.path.dirname(__file__), 'fixtures', 'network-10.6.111.json')
@@ -491,6 +491,10 @@ class DomainBlocking(Base):
                 with self.assertRaises(firewall.Refused):
                     self.filtering(rule, **condition)
 
+    def test_a_schedule_is_refused_with_what_to_do(self):
+        with self.assertRaisesRegex(firewall.Refused, 'set it to "Always"'):
+            self.filtering({'schedule': {'timeStart': '02:00:00', 'timeStop': '03:00:00'}})
+
     def test_family_goes_to_the_family_resolver_except_local_and_allowed_names(self):
         self.u['services']['dnsForwarder']['hostRecords'] = [
             {'hostName': 'nas.home.arpa', 'address': {'address': '192.168.1.9'}},
@@ -540,6 +544,42 @@ class Categories(Base):
         self.u['services']['utm'] = {'enabled': True, 'dnsResolvRules': [
             {'sourceCIDRs': [], 'sourceMACs': [], 'sourceInterfaces': ['br0'], 'blockConditions': [cond]}]}
         return self.plan(path_in_state=lambda n: os.path.join(self.dir, n))
+
+    def safe(self, mode, **condition):
+        cond = dict({'includedDomains': [], 'excludedDomains': [], 'categories': []}, **condition)
+        self.u['services']['utm'] = {'enabled': True, 'dnsResolvRules': [
+            {'sourceCIDRs': [], 'sourceMACs': [], 'sourceInterfaces': ['br0'], 'blockConditions': [cond],
+             'safeMode': mode}]}
+        return self.plan(path_in_state=lambda n: os.path.join(self.dir, n))
+
+    def test_safe_search_answers_the_restricted_addresses(self):
+        answers = [(2, 1, 6, '', ('216.239.38.120', 443)), (10, 1, 6, '', ('2001:4860:4802:32::78', 443, 0, 0))]
+        self.data = ''.join('.google.%s%s\n' % (a, b) for a in 'abcdefghij' for b in 'abcdefghijk').encode()
+        with mock.patch.object(safesearch.socket, 'getaddrinfo', lambda *a, **kw: answers):
+            plan = self.safe({'google': True, 'youtube': False, 'bing': True},
+                             excludedDomains=['www.bing.com', 'google.aa'])
+        lines = plan.dnsfilter[0]['conf'].splitlines()
+        for name in ('www.google.aa', 'www.bing.com'):
+            for line in ('local=/%s/' % name, 'address=/%s/216.239.38.120' % name,
+                         'address=/%s/2001:4860:4802:32::78' % name):
+                self.assertIn(line, lines)
+        self.assertNotIn('server=/www.bing.com/192.168.1.1', lines)
+        self.assertNotIn('youtube', plan.dnsfilter[0]['conf'])
+        self.assertIn('redirect to :1053', plan.nft)
+
+    def test_safe_search_that_cannot_be_had_refuses_the_configuration(self):
+        def blocked(*a, **kw):
+            return [(2, 1, 6, '', ('0.0.0.0', 443))]
+        with mock.patch.object(safesearch.socket, 'getaddrinfo', blocked), self.assertRaises(geoip.Unavailable):
+            self.safe({'bing': True})
+        for mode in ({'duckduckgo': True}, {'bing': 'yes'}, [True]):
+            with self.subTest(mode=mode), self.assertRaises(firewall.Refused):
+                self.setUp()
+                self.safe(mode)
+
+    def test_safe_search_all_off_filters_nothing(self):
+        plan = self.safe({'google': False, 'youtube': False, 'bing': False})
+        self.assertNotIn('redirect to :1053', plan.nft)
 
     def test_a_listed_category_is_blocked_and_cached(self):
         plan = self.filtering('GAMBLING')
@@ -2541,6 +2581,16 @@ class SecondWanHealth(unittest.TestCase):
             self.assertEqual(wanhealth.probe('ens38', 'host.example')['latency'], 0.0)
         with mock.patch.object(wanhealth.subprocess, 'run', side_effect=OSError('no ping')):
             self.assertEqual(wanhealth.probe('ens38', '1.1.1.1')['latency'], 0.0)
+
+
+class ContentFilteringCapability(unittest.TestCase):
+    def test_declared_to_the_controller(self):
+        payload = {'udapi_version': {'versionDetail': {'interfaces': 40}}}
+        dnsfilter.declare(payload)
+        self.assertEqual(payload['udapi_version']['versionDetail'], {'interfaces': 40, 'services/utm': 5})
+        classic = {'if_table': []}  # a USG has no udapi_version
+        dnsfilter.declare(classic)
+        self.assertEqual(classic, {'if_table': []})
 
 
 class InternetProvider(unittest.TestCase):

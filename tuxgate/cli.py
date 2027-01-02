@@ -12,7 +12,7 @@ import sys
 import threading
 import urllib.request
 
-from . import __version__, categories, coexist, geoip, net
+from . import __version__, categories, coexist, geoip, net, safesearch
 from .config import CONF, Config, ConfigError
 from .engine import ERRORS, Engine, Plan, read_json, write
 
@@ -370,8 +370,10 @@ def cmd_install_server(a):
 def cmd_update_geoip(a):
     """Refresh the downloaded country database and category lists, then reload them. Quiet when neither is in use."""
     cfg = Config()
-    if categories.refresh(cfg.path_in_state('categories')):
-        print('Category lists updated')
+    lists = cfg.path_in_state('categories')
+    changed = categories.refresh(lists)
+    if safesearch.refresh(lists) or changed:
+        print('Content filtering lists updated')
         net.run(['systemctl', 'try-restart', 'tuxgate-apply.service'], check=False)
     raw = read_json(cfg.path_in_state('last-good.json'), {})
     conf = ((raw.get('udapi') or {}).get('services') or {}).get('geoipFiltering') or {}

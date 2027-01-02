@@ -11,7 +11,7 @@ import unifi_protocol
 from collectors.linux import LinuxCollector
 from tools import uptime
 
-from . import isp, ports, presence, traffic, wanhealth
+from . import dnsfilter, isp, ports, presence, traffic, wanhealth
 from .config import Config
 
 
@@ -60,6 +60,7 @@ def main():
             except Exception as e:
                 print('wanhealth failed: %s' % e)
             wans[:] = configured
+            dnsfilter.declare(payload)
             try:
                 isp.describe(payload, speedtest)
                 if providers:

@@ -132,8 +132,8 @@ filtrant vers lequel les requêtes DNS des clients (port 53) sont redirigées. L
 
 Filtre familial : la catégorie `FAMILY` d'UniFi est approchée avec le résolveur familial de Cloudflare (`1.1.1.3`,
 logiciels malveillants et contenu pour adultes). Les requêtes DNS des clients filtrés partent alors chez Cloudflare,
-sauf les noms locaux et les domaines autorisés dans UniFi. Le classement diffère de celui d'Ubiquiti et SafeSearch
-n'est pas imposé.
+sauf les noms locaux et les domaines autorisés dans UniFi. Le classement diffère de celui d'Ubiquiti, et la
+catégorie seule n'impose pas SafeSearch.
 
 Autres catégories : `ADULT`, `PORNOGRAPHY`, `GAMBLING` et `SOCIAL_NETWORKS` (listes de
 [StevenBlack/hosts](https://github.com/StevenBlack/hosts)), `ADVERTISEMENT` et `PHISHING` (listes de
@@ -143,9 +143,16 @@ de sa catégorie, puis renouvelée chaque semaine. Une liste impossible à tél�
 (réessayée toutes les 10 minutes). Les grandes listes consomment de la mémoire. Toute autre catégorie fait refuser la
 configuration : retirez-la dans UniFi.
 
-**Limite :** UniFi Network 11.1.69 n'a pas été vu envoyer le moindre filtrage de contenu (catégories ou domaines
-bloqués) à la passerelle émulée : une règle définie dans UniFi peut alors rester sans effet, sans avertissement.
-Vérifiez avec `sudo tuxgate plan`, qui affiche « DNS filtering » quand les règles arrivent.
+Safe Search (Google, YouTube en mode restreint strict, Bing) : les noms de ces moteurs reçoivent les adresses
+restreintes qu'ils publient. Ces adresses et les domaines nationaux de Google sont téléchargés à la première activation,
+puis renouvelés chaque semaine. Comme tout le filtrage DNS, il ne s'applique pas à un navigateur qui utilise le DNS
+sur HTTPS.
+
+La planification d'une règle de filtrage de contenu n'est pas gérée et fait refuser la configuration : choisir
+« Always ».
+
+UniFi n'envoie le filtrage de contenu qu'à une passerelle qui annonce le gérer, ce que fait tuxgate. Vérifier avec
+`sudo tuxgate plan`, qui indique « DNS filtering » quand les règles arrivent.
 
 IPv6 sur les réseaux locaux : adresses statiques, et annonces de routeur (mode `ra-only`) émises par dnsmasq pour
 le /64 présent sur l'interface, avec les serveurs DNS IPv6 du serveur DHCP. Ce préfixe peut venir d'une délégation de préfixe (voir plus bas). tuxgate ne retire

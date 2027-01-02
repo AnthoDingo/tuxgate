@@ -128,7 +128,7 @@ the clients' DNS queries (port 53) are redirected. Encrypted DNS (DoH, DoT) bypa
 
 Family filter: UniFi's `FAMILY` category is approximated with Cloudflare's family resolver (`1.1.1.3`, malware and adult
 content). The filtered clients' DNS queries then go to Cloudflare, except local names and the domains allowed in UniFi.
-The classification differs from Ubiquiti's and SafeSearch is not enforced.
+The classification differs from Ubiquiti's; the category alone does not force SafeSearch.
 
 Other categories: `ADULT`, `PORNOGRAPHY`, `GAMBLING` and `SOCIAL_NETWORKS` (lists of
 [StevenBlack/hosts](https://github.com/StevenBlack/hosts)), `ADVERTISEMENT` and `PHISHING` (lists of
@@ -137,9 +137,14 @@ from Ubiquiti's classification. Nothing to set up: a list is downloaded when its
 weekly. A list that cannot be downloaded rejects the configuration (retried every 10 minutes). Large lists take memory.
 Any other category rejects the configuration: remove it in UniFi.
 
-**Limitation:** UniFi Network 11.1.69 has not been seen sending any content filtering (categories or blocked domains)
-to the emulated gateway: a rule set in UniFi may then have no effect, without a warning. Check with `sudo tuxgate plan`,
-which lists "DNS filtering" when the rules arrive.
+Safe Search (Google, YouTube in strict restricted mode, Bing) answers the engines' own names with the restricted
+addresses they publish. The addresses and Google's national domains are downloaded when first enabled, then renewed
+weekly. Like the rest of DNS filtering, it does not apply to a browser that uses DNS over HTTPS.
+
+A schedule on a content filtering rule is not supported and rejects the configuration: set it to "Always".
+
+UniFi only sends content filtering to a gateway that claims to support it, which tuxgate does. Check with
+`sudo tuxgate plan`, which lists "DNS filtering" when the rules arrive.
 
 IPv6 on local networks: static addresses, and router advertisements (`ra-only` mode) sent by dnsmasq for the /64
 present on the interface, together with the IPv6 DNS servers of the DHCP server. That prefix may come from a prefix delegation (see below). tuxgate never removes an address it did not add
